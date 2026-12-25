@@ -27,10 +27,13 @@ object SectorCodec {
         root.put("r", roadsArr)
 
         val bldgArr = JSONArray()
+        val heightArr = JSONArray()
         for (b in sector.buildings) {
             bldgArr.put(encodePoints(b.points))
+            heightArr.put(b.heightLevel.coerceIn(1, 3))
         }
         root.put("b", bldgArr)
+        root.put("bh", heightArr)
 
         val waterArr = JSONArray()
         for (w in sector.waterBodies) {
@@ -80,9 +83,13 @@ object SectorCodec {
 
         val buildings = ArrayList<BuildingPolygon>()
         val bldgArr = root.optJSONArray("b") ?: JSONArray()
+        val heightArr = root.optJSONArray("bh")
         for (i in 0 until bldgArr.length()) {
             val pts = decodeFlatPoints(bldgArr.optJSONArray(i))
-            if (pts.size >= 3) buildings.add(BuildingPolygon(pts))
+            if (pts.size >= 3) {
+                val h = heightArr?.optInt(i, 0)?.takeIf { it in 1..3 } ?: (((i * 7 + pts.size) % 3) + 1)
+                buildings.add(BuildingPolygon(pts, h))
+            }
         }
 
         val waters = ArrayList<WaterBody>()

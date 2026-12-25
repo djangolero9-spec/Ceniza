@@ -1,5 +1,7 @@
 package com.example.game.engine
 
+import com.example.data.model.BattleCard
+import com.example.data.model.EquipmentCard
 import com.example.data.model.Vec2
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -7,7 +9,7 @@ import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
-enum class VehicleKind { EVAC_BUS, TANK, BATTLESHIP }
+enum class VehicleKind { SAFETY_BUS, TANK, BATTLESHIP, APC }
 
 class VehicleState(
     val id: Int,
@@ -21,10 +23,11 @@ class VehicleState(
     val maxHp: Float,
     var fireCooldown: Float = 0f,
     var passengers: Int = 0,
-    val maxPassengers: Int = 30,
-    var ammo: Float = 12f,
-    val maxAmmo: Float = 12f,
+    val maxPassengers: Int = 34,
+    var ammo: Float = 14f,
+    val maxAmmo: Float = 14f,
     var resupplying: Boolean = false,
+    var rallyBuffTimer: Float = 0f,
     var kills: Int = 0,
     var returningToZone: Boolean = false,
     var prevX: Float = x,
@@ -35,18 +38,25 @@ class VehicleState(
     var detourY: Float = 0f
 )
 
-class GunshipUnit(
+class HeliHunterUnit(
     var active: Boolean = false,
-    var centerX: Float = 0f,
-    var centerY: Float = 0f,
     var x: Float = 0f,
     var y: Float = 0f,
+    var targetX: Float = 0f,
+    var targetY: Float = 0f,
     var angle: Float = 0f,
     var life: Float = 0f,
     var fireTimer: Float = 0f
 )
 
-enum class AirMissionKind { PARATROOPERS, AIRSTRIKE, CARPET_BOMB }
+enum class AirMissionKind {
+    B52_CARPET,
+    AC130_PASS,
+    NAPALM_PASS,
+    GAS_DROP,
+    CRUISE_STRIKE,
+    THERMOBARIC_STRIKE
+}
 
 class AirMission(
     val kind: AirMissionKind,
@@ -56,44 +66,49 @@ class AirMission(
     val startY: Float,
     val targetX: Float,
     val targetY: Float,
+    val dirX: Float,
+    val dirY: Float,
     val endX: Float,
     val endY: Float,
     var progress: Float = 0f,
     val duration: Float = 3.2f,
     var payloadDropped: Boolean = false,
-    var bombsDroppedMask: Int = 0
+    var stepMask: Int = 0
 )
 
 /**
- * Vehículos v4.0:
- * - Autobús inteligente anti-atasco con detector de esquina + flujo terrestre (carga hasta 30 civiles rápido).
- * - Tanque móvil con cañón que derrumba edificios.
- * - Acorazado naval de demolición en agua.
- * - Gunship, Paracaidistas, Bombardeo Aéreo y Bombardeo de Saturación Pesada (5 bombas).
+ * Vehículos y Apoyo Aéreo Pesado v7.0:
+ * - Autobús Seguro: recoge civiles de las calles y los baja FÍSICAMENTE dentro de la Zona Segura.
+ * - Tanque Móvil y Blindado APC (4 ametralladoras).
+ * - Acorazado Naval en agua (alcance ampliado por Torre de Radio).
+ * - Helicóptero Cazador que patrulla el mapa buscando clústeres de zombis.
+ * - Pasadas en línea de B-52 (7 bombas destructivas), AC-130 (12 ráfagas sin fuego amigo) y Napalm.
  */
 class VehicleAndAirSystem {
     val vehicles = ArrayList<VehicleState>(24)
-    val gunships = Array(5) { GunshipUnit() }
-    val airMissions = ArrayList<AirMission>(8)
+    val helicopters = Array(4) { HeliHunterUnit() }
+    val airMissions = ArrayList<AirMission>(12)
     private var nextVehicleId = 1
     private val rng = Random(4207L)
 
     fun clear() {
         vehicles.clear()
         airMissions.clear()
-        gunships.forEach { it.active = false }
+        helicopters.forEach { it.active = false }
     }
 
-    fun spawnVehicle(kind: VehicleKind, x: Float, y: Float): VehicleState {
+    fun spawnVehicle(kind: VehicleKind, x: Float, y: Float, hpScale: Float = 1f): VehicleState {
         val hp = when (kind) {
-            VehicleKind.EVAC_BUS -> 380f
-            VehicleKind.TANK -> 720f
-            VehicleKind.BATTLESHIP -> 1300f
-        }
+            VehicleKind.SAFETY_BUS -> 560f
+            VehicleKind.TANK -> 1100f
+            VehicleKind.BATTLESHIP -> 1650f
+            VehicleKind.APC -> 940f
+        } * hpScale
         val maxAmmo = when (kind) {
-            VehicleKind.EVAC_BUS -> 0f
-            VehicleKind.TANK -> 12f
+            VehicleKind.SAFETY_BUS -> 0f
+            VehicleKind.TANK -> 14f
             VehicleKind.BATTLESHIP -> 24f
+            VehicleKind.APC -> 180f
         }
         val v = VehicleState(
             id = nextVehicleId++,
@@ -106,29 +121,49 @@ class VehicleAndAirSystem {
         return v
     }
 
-    fun launchGunship(cx: Float, cy: Float): Boolean {
-        val slot = gunships.firstOrNull { !it.active } ?: return false
-        slot.active = true; slot.centerX = cx; slot.centerY = cy
-        slot.angle = 0f; slot.life = 14f; slot.fireTimer = 0f
-        slot.x = cx + 130f; slot.y = cy
+    fun launchHeliHunter(cx: Float, cy: Float): Boolean {
+        val slot = helicopters.firstOrNull { !it.active } ?: return false
+        slot.active = true
+        slot.x = cx
+        slot.y = cy
+        slot.targetX = cx
+        slot.targetY = cy
+        slot.angle = 0f
+        slot.life = 22f
+        slot.fireTimer = 0f
         return true
     }
 
-    fun launchAirMission(kind: AirMissionKind, targetX: Float, targetY: Float, worldSize: Float) {
-        val startX = -180f
-        val startY = (targetY - 260f).coerceIn(140f, worldSize - 140f)
-        val endX = worldSize + 200f
-        val endY = (targetY + 260f).coerceIn(140f, worldSize - 140f)
+    fun launchAirMission(
+        kind: AirMissionKind,
+        targetX: Float,
+        targetY: Float,
+        dirX: Float,
+        dirY: Float,
+        worldSize: Float
+    ) {
+        val len = hypot(dirX, dirY).coerceAtLeast(0.01f)
+        val nx = dirX / len
+        val ny = dirY / len
+        val span = worldSize * 0.72f
+        val startX = targetX - nx * span
+        val startY = targetY - ny * span
+        val endX = targetX + nx * span
+        val endY = targetY + ny * span
         airMissions.add(
             AirMission(
-                kind = kind, x = startX, y = startY,
+                kind = kind,
+                x = startX, y = startY,
                 startX = startX, startY = startY,
                 targetX = targetX, targetY = targetY,
+                dirX = nx, dirY = ny,
                 endX = endX, endY = endY,
                 duration = when (kind) {
-                    AirMissionKind.CARPET_BOMB -> 3.8f
-                    AirMissionKind.AIRSTRIKE -> 2.9f
-                    AirMissionKind.PARATROOPERS -> 3.2f
+                    AirMissionKind.B52_CARPET -> 3.6f
+                    AirMissionKind.AC130_PASS -> 4.2f
+                    AirMissionKind.NAPALM_PASS -> 2.8f
+                    AirMissionKind.THERMOBARIC_STRIKE -> 2.6f
+                    else -> 2.0f
                 }
             )
         )
@@ -140,42 +175,44 @@ class VehicleAndAirSystem {
         zones: SafeZoneManager,
         buildings: BuildingRoleSystem,
         pool: EntityPool,
-        onFireShell: (VehicleState, Float, Float, Float, Float) -> Unit,
+        onFireShell: (VehicleState, Float, Float, Float, Float, Boolean) -> Unit,
+        onApcShot: (VehicleState, Int) -> Unit,
         onCrushZombie: (Int, VehicleState) -> Unit,
-        onUnloadCivilians: (Int) -> Unit
+        onDropCiviliansInZone: (Float, Float, Int) -> Unit
     ) {
         val it = vehicles.iterator()
         while (it.hasNext()) {
             val v = it.next()
             if (v.hp <= 0f) { it.remove(); continue }
             if (v.fireCooldown > 0f) v.fireCooldown -= dt
+            if (v.rallyBuffTimer > 0f) v.rallyBuffTimer -= dt
 
-            // Recarga dentro del rango visible de un Depósito de Suministros
             if (v.maxAmmo > 0f && buildings.isInSupplyRange(v.x, v.y)) {
-                v.ammo = (v.ammo + dt * (if (v.kind == VehicleKind.TANK) 3.5f else 5.0f)).coerceAtMost(v.maxAmmo)
-                if (v.resupplying && v.ammo >= v.maxAmmo * 0.9f) v.resupplying = false
+                v.ammo = (v.ammo + dt * if (v.kind == VehicleKind.APC) 18f else 4f).coerceAtMost(v.maxAmmo)
+                if (v.resupplying && v.ammo >= v.maxAmmo * 0.85f) v.resupplying = false
             }
 
             when (v.kind) {
-                VehicleKind.EVAC_BUS -> updateBus(v, dt, world, zones, pool, onUnloadCivilians)
+                VehicleKind.SAFETY_BUS -> updateSafetyBus(v, dt, world, zones, pool, onDropCiviliansInZone)
                 VehicleKind.TANK -> updateTank(v, dt, world, buildings, pool, onFireShell, onCrushZombie)
                 VehicleKind.BATTLESHIP -> updateBattleship(v, dt, world, buildings, pool, onFireShell)
+                VehicleKind.APC -> updateApc(v, dt, world, buildings, pool, onApcShot, onCrushZombie)
             }
         }
     }
 
-    private fun updateBus(
+    private fun updateSafetyBus(
         v: VehicleState,
         dt: Float,
         world: WorldMapSystem,
         zones: SafeZoneManager,
         pool: EntityPool,
-        onUnloadCivilians: (Int) -> Unit
+        onDropCiviliansInZone: (Float, Float, Int) -> Unit
     ) {
-        // Recoger continuamente cualquier civil cercano al pasar por calles (rápido, sin frenar)
         if (v.passengers < v.maxPassengers) {
-            pool.queryCivilians(v.x, v.y, 110f) { cIdx ->
-                if (v.passengers < v.maxPassengers && pool.state[cIdx] == EntityPool.STATE_CIVILIAN &&
+            pool.queryCivilians(v.x, v.y, 115f) { cIdx ->
+                if (v.passengers < v.maxPassengers &&
+                    pool.state[cIdx] == EntityPool.STATE_CIVILIAN &&
                     !zones.isInsideAnySafeZone(pool.x[cIdx], pool.y[cIdx])
                 ) {
                     pool.despawn(cIdx)
@@ -185,23 +222,25 @@ class VehicleAndAirSystem {
         }
 
         val zone = zones.nearestActiveZone(v.x, v.y)
-        if (zone != null && (v.passengers >= v.maxPassengers || (v.passengers >= 14 && v.returningToZone))) {
+        if (zone != null && (v.passengers >= v.maxPassengers || (v.passengers >= 12 && v.returningToZone))) {
             val gate = zones.nearestGate(v.x, v.y)
-            v.targetX = gate?.x ?: zone.centerX
-            v.targetY = gate?.y ?: zone.centerY
+            val insideX = zone.centerX
+            val insideY = zone.centerY
+            val outsideGate = gate != null && !zones.isInsideAnySafeZone(v.x, v.y) && hypot(v.x - gate.x, v.y - gate.y) > 75f
+            v.targetX = if (outsideGate && gate != null) gate.x else insideX
+            v.targetY = if (outsideGate && gate != null) gate.y else insideY
             val flow = world.sampleLandFlowDir(v.x, v.y)
             moveVehicleSmart(v, dt, 195f, world, waterOnly = false, hintDir = flow)
-            if (hypot(v.x - v.targetX, v.y - v.targetY) < 88f || zones.isInsideAnySafeZone(v.x, v.y)) {
-                onUnloadCivilians(v.passengers)
+            if (zones.isInsideAnySafeZone(v.x, v.y) || hypot(v.x - insideX, v.y - insideY) < 95f) {
+                onDropCiviliansInZone(zone.centerX, zone.centerY, v.passengers)
                 v.passengers = 0
                 v.returningToZone = false
             }
             return
         }
 
-        // Buscar el grupo más cercano de civiles fuera de zona segura
         var bestCiv = -1
-        var bestD = 1800f
+        var bestD = 2600f
         for (i in 0 until pool.highWaterMark) {
             if (pool.state[i] != EntityPool.STATE_CIVILIAN) continue
             if (zones.isInsideAnySafeZone(pool.x[i], pool.y[i])) continue
@@ -224,37 +263,76 @@ class VehicleAndAirSystem {
         world: WorldMapSystem,
         buildings: BuildingRoleSystem,
         pool: EntityPool,
-        onFireShell: (VehicleState, Float, Float, Float, Float) -> Unit,
+        onFireShell: (VehicleState, Float, Float, Float, Float, Boolean) -> Unit,
         onCrushZombie: (Int, VehicleState) -> Unit
     ) {
         if (v.ammo < 1f) {
             v.resupplying = true
             val depot = buildings.nearestSupplyDepot(v.x, v.y)
             if (depot != null) {
-                v.targetX = depot.centerX
-                v.targetY = depot.centerY
-                val flow = world.sampleLandFlowDir(v.x, v.y)
-                moveVehicleSmart(v, dt, 138f, world, waterOnly = false, hintDir = flow)
+                v.targetX = depot.centerX; v.targetY = depot.centerY
+                moveVehicleSmart(v, dt, 138f, world, waterOnly = false, hintDir = world.sampleLandFlowDir(v.x, v.y))
             }
             return
         }
-        moveVehicleSmart(v, dt, 125f, world, waterOnly = false, hintDir = null)
-        pool.queryZombies(v.x, v.y, 34f) { zIdx ->
+        moveVehicleTowardsCluster(v, dt, 128f, world, pool)
+        pool.queryZombies(v.x, v.y, 38f) { zIdx ->
             if (EntityPool.isZombie(pool.state[zIdx])) onCrushZombie(zIdx, v)
         }
         if (v.fireCooldown > 0f) return
-        var bestZ = -1; var bestD = 580f
-        pool.queryZombies(v.x, v.y, 580f) { zIdx ->
+        val range = EquipmentCard.TANK.range
+        var bestZ = -1; var bestD = range
+        pool.queryZombies(v.x, v.y, range) { zIdx ->
             if (EntityPool.isZombie(pool.state[zIdx])) {
                 val d = hypot(pool.x[zIdx] - v.x, pool.y[zIdx] - v.y)
                 if (d < bestD) { bestD = d; bestZ = zIdx }
             }
         }
         if (bestZ != -1) {
-            v.fireCooldown = 1.45f
+            val rallyMult = if (v.rallyBuffTimer > 0f) 0.55f else 1f
+            v.fireCooldown = (1f / EquipmentCard.TANK.fireRate) * rallyMult
             v.ammo = (v.ammo - 1f).coerceAtLeast(0f)
             v.angle = atan2(pool.y[bestZ] - v.y, pool.x[bestZ] - v.x)
-            onFireShell(v, pool.x[bestZ], pool.y[bestZ], 125f, 220f)
+            onFireShell(v, pool.x[bestZ], pool.y[bestZ], EquipmentCard.TANK.blastRadius, EquipmentCard.TANK.damage, false)
+        }
+    }
+
+    private fun updateApc(
+        v: VehicleState,
+        dt: Float,
+        world: WorldMapSystem,
+        buildings: BuildingRoleSystem,
+        pool: EntityPool,
+        onApcShot: (VehicleState, Int) -> Unit,
+        onCrushZombie: (Int, VehicleState) -> Unit
+    ) {
+        if (v.ammo < 4f) {
+            v.resupplying = true
+            val depot = buildings.nearestSupplyDepot(v.x, v.y)
+            if (depot != null) {
+                v.targetX = depot.centerX; v.targetY = depot.centerY
+                moveVehicleSmart(v, dt, 155f, world, waterOnly = false, hintDir = world.sampleLandFlowDir(v.x, v.y))
+            }
+            return
+        }
+        moveVehicleTowardsCluster(v, dt, 150f, world, pool)
+        pool.queryZombies(v.x, v.y, 34f) { zIdx ->
+            if (EntityPool.isZombie(pool.state[zIdx])) onCrushZombie(zIdx, v)
+        }
+        if (v.fireCooldown > 0f) return
+        val rallyMult = if (v.rallyBuffTimer > 0f) 0.55f else 1f
+        v.fireCooldown = 0.22f * rallyMult
+        // 4 ametralladoras independientes
+        var shots = 0
+        pool.queryZombies(v.x, v.y, 390f) { zIdx ->
+            if (shots < 4 && EntityPool.isZombie(pool.state[zIdx]) && v.ammo >= 1f) {
+                val d = hypot(pool.x[zIdx] - v.x, pool.y[zIdx] - v.y)
+                if (d <= 390f) {
+                    v.ammo -= 1f
+                    shots++
+                    onApcShot(v, zIdx)
+                }
+            }
         }
     }
 
@@ -264,29 +342,52 @@ class VehicleAndAirSystem {
         world: WorldMapSystem,
         buildings: BuildingRoleSystem,
         pool: EntityPool,
-        onFireShell: (VehicleState, Float, Float, Float, Float) -> Unit
+        onFireShell: (VehicleState, Float, Float, Float, Float, Boolean) -> Unit
     ) {
         moveVehicleSmart(v, dt, 58f, world, waterOnly = true, hintDir = null)
-        // Acorazado recarga lento desde suministro naval o rápido cerca de Depósito
         if (!buildings.isInSupplyRange(v.x, v.y)) {
-            v.ammo = (v.ammo + dt * 0.45f).coerceAtMost(v.maxAmmo)
+            v.ammo = (v.ammo + dt * 0.55f).coerceAtMost(v.maxAmmo)
         }
         if (v.fireCooldown > 0f || v.ammo < 1f) return
-        var bestZ = -1; var bestD = 1350f
-        pool.queryZombies(v.x, v.y, 1350f) { zIdx ->
+        val radioBoost = if (buildings.isInRadioRange(v.x, v.y)) 1.32f else 1f
+        val range = EquipmentCard.BATTLESHIP.range * radioBoost
+        var bestZ = -1; var bestD = range
+        pool.queryZombies(v.x, v.y, range) { zIdx ->
             if (EntityPool.isZombie(pool.state[zIdx])) {
                 val d = hypot(pool.x[zIdx] - v.x, pool.y[zIdx] - v.y)
                 if (d < bestD) { bestD = d; bestZ = zIdx }
             }
         }
         if (bestZ != -1) {
-            v.fireCooldown = 2.2f
+            val rallyMult = if (v.rallyBuffTimer > 0f) 0.55f else 1f
+            v.fireCooldown = 2.0f * rallyMult
             v.ammo = (v.ammo - 1f).coerceAtLeast(0f)
             val tx = pool.x[bestZ]; val ty = pool.y[bestZ]
             v.angle = atan2(ty - v.y, tx - v.x)
-            onFireShell(v, tx, ty, 165f, 320f)
-            onFireShell(v, tx + 48f, ty - 38f, 145f, 240f)
+            onFireShell(v, tx, ty, EquipmentCard.BATTLESHIP.blastRadius, EquipmentCard.BATTLESHIP.damage, false)
+            onFireShell(v, tx + 44f, ty - 36f, 145f, 240f, false)
         }
+    }
+
+    private fun moveVehicleTowardsCluster(
+        v: VehicleState,
+        dt: Float,
+        speed: Float,
+        world: WorldMapSystem,
+        pool: EntityPool
+    ) {
+        if (hypot(v.targetX - v.x, v.targetY - v.y) < 120f || rng.nextFloat() < 0.04f) {
+            var bestZ = -1; var bestD = 1400f
+            for (i in 0 until pool.highWaterMark step 3) {
+                if (!EntityPool.isZombie(pool.state[i])) continue
+                val d = hypot(pool.x[i] - v.x, pool.y[i] - v.y)
+                if (d > 200f && d < bestD) { bestD = d; bestZ = i }
+            }
+            if (bestZ != -1) {
+                v.targetX = pool.x[bestZ]; v.targetY = pool.y[bestZ]
+            }
+        }
+        moveVehicleSmart(v, dt, speed, world, waterOnly = false, hintDir = null)
     }
 
     private fun moveVehicleSmart(
@@ -305,49 +406,36 @@ class VehicleAndAirSystem {
         val baseX: Float
         val baseY: Float
         if (v.detourTimer > 0f) {
-            v.detourTimer -= dt
-            baseX = v.detourX
-            baseY = v.detourY
+            v.detourTimer -= dt; baseX = v.detourX; baseY = v.detourY
         } else if (hintDir != null && dist > 140f) {
             baseX = hintDir.x * 0.78f + (dx / dist) * 0.22f
             baseY = hintDir.y * 0.78f + (dy / dist) * 0.22f
         } else {
-            baseX = dx / dist
-            baseY = dy / dist
+            baseX = dx / dist; baseY = dy / dist
         }
 
         val bLen = hypot(baseX, baseY).coerceAtLeast(0.01f)
-        val nx = baseX / bLen
-        val ny = baseY / bLen
-        val sx = v.x + nx * speed * dt
-        val sy = v.y + ny * speed * dt
+        val nx = baseX / bLen; val ny = baseY / bLen
+        val sx = v.x + nx * speed * dt; val sy = v.y + ny * speed * dt
         val canMove = if (waterOnly) world.isNavigableWater(sx, sy) else world.isWalkable(sx, sy)
 
         if (canMove) {
             v.x = sx; v.y = sy; v.angle = atan2(ny, nx)
         } else {
-            // Probar deslizamiento y ángulos de rodeo para NO girar en círculos en una esquina
             val tryAngles = floatArrayOf(0.8f, -0.8f, 1.45f, -1.45f, 2.2f, -2.2f)
             val baseAng = atan2(ny, nx)
             var moved = false
             for (off in tryAngles) {
-                val ax = cos(baseAng + off)
-                val ay = sin(baseAng + off)
-                val tx = v.x + ax * speed * dt
-                val ty = v.y + ay * speed * dt
+                val ax = cos(baseAng + off); val ay = sin(baseAng + off)
+                val tx = v.x + ax * speed * dt; val ty = v.y + ay * speed * dt
                 if (if (waterOnly) world.isNavigableWater(tx, ty) else world.isWalkable(tx, ty)) {
                     v.x = tx; v.y = ty; v.angle = baseAng + off
-                    if (v.detourTimer <= 0f) {
-                        v.detourX = ax; v.detourY = ay; v.detourTimer = 0.6f
-                    }
-                    moved = true
-                    break
+                    if (v.detourTimer <= 0f) { v.detourX = ax; v.detourY = ay; v.detourTimer = 0.6f }
+                    moved = true; break
                 }
             }
             if (!moved && !waterOnly) {
-                val tryX = world.isWalkable(sx, v.y)
-                val tryY = world.isWalkable(v.x, sy)
-                if (tryX) v.x = sx else if (tryY) v.y = sy
+                if (world.isWalkable(sx, v.y)) v.x = sx else if (world.isWalkable(v.x, sy)) v.y = sy
             }
         }
 
@@ -358,9 +446,7 @@ class VehicleAndAirSystem {
             v.prevX = v.x; v.prevY = v.y
             if (movedDist < 22f) {
                 val ang = atan2(dy, dx) + (if (rng.nextBoolean()) 1.57f else -1.57f)
-                v.detourX = cos(ang)
-                v.detourY = sin(ang)
-                v.detourTimer = 1.15f
+                v.detourX = cos(ang); v.detourY = sin(ang); v.detourTimer = 1.1f
             }
         }
     }
@@ -368,29 +454,47 @@ class VehicleAndAirSystem {
     fun stepAir(
         dt: Float,
         pool: EntityPool,
-        onGunshipShot: (Float, Float, Int) -> Unit,
-        onDropParatroopers: (Float, Float) -> Unit,
-        onDropAirstrike: (Float, Float) -> Unit,
-        onCarpetBombImpact: (Float, Float) -> Unit
+        onHeliShot: (Float, Float, Int) -> Unit,
+        onB52Bomb: (Float, Float) -> Unit,
+        onAc130Shot: (Float, Float, Float, Float) -> Unit,
+        onNapalmDrop: (Float, Float) -> Unit,
+        onSingleStrike: (AirMission) -> Unit
     ) {
-        for (g in gunships) {
-            if (!g.active) continue
-            g.life -= dt
-            if (g.life <= 0f) { g.active = false; continue }
-            g.angle += dt * 1.5f
-            g.x = g.centerX + cos(g.angle) * 130f
-            g.y = g.centerY + sin(g.angle) * 130f
-            g.fireTimer -= dt
-            if (g.fireTimer <= 0f) {
-                g.fireTimer = 0.10f
-                var target = -1; var bestD = 380f
-                pool.queryZombies(g.centerX, g.centerY, 380f) { zIdx ->
+        // Helicóptero cazador patrulla todo el mapa
+        for (h in helicopters) {
+            if (!h.active) continue
+            h.life -= dt
+            if (h.life <= 0f) { h.active = false; continue }
+
+            val dToTarget = hypot(h.targetX - h.x, h.targetY - h.y)
+            if (dToTarget < 140f) {
+                var bestZ = -1; var bestDist = 3200f
+                for (i in 0 until pool.highWaterMark step 4) {
+                    if (EntityPool.isZombie(pool.state[i])) {
+                        val d = hypot(pool.x[i] - h.x, pool.y[i] - h.y)
+                        if (d < bestDist) { bestDist = d; bestZ = i }
+                    }
+                }
+                if (bestZ != -1) { h.targetX = pool.x[bestZ]; h.targetY = pool.y[bestZ] }
+            }
+            if (dToTarget > 40f) {
+                val nx = (h.targetX - h.x) / dToTarget
+                val ny = (h.targetY - h.y) / dToTarget
+                h.x += nx * 240f * dt
+                h.y += ny * 240f * dt
+                h.angle = atan2(ny, nx)
+            }
+            h.fireTimer -= dt
+            if (h.fireTimer <= 0f) {
+                h.fireTimer = 0.09f
+                var target = -1; var bestD = BattleCard.HELI_HUNTER.radius
+                pool.queryZombies(h.x, h.y, BattleCard.HELI_HUNTER.radius) { zIdx ->
                     if (EntityPool.isZombie(pool.state[zIdx])) {
-                        val d = hypot(pool.x[zIdx] - g.centerX, pool.y[zIdx] - g.centerY)
+                        val d = hypot(pool.x[zIdx] - h.x, pool.y[zIdx] - h.y)
                         if (d < bestD) { bestD = d; target = zIdx }
                     }
                 }
-                if (target != -1) onGunshipShot(g.x, g.y, target)
+                if (target != -1) onHeliShot(h.x, h.y, target)
             }
         }
 
@@ -402,30 +506,55 @@ class VehicleAndAirSystem {
             m.x = m.startX + (m.endX - m.startX) * t
             m.y = m.startY + (m.endY - m.startY) * t
 
-            if (m.kind == AirMissionKind.CARPET_BOMB) {
-                val offsets = floatArrayOf(-260f, -130f, 0f, 130f, 260f)
-                val ts = floatArrayOf(0.36f, 0.42f, 0.48f, 0.54f, 0.60f)
-                for (b in 0 until 5) {
-                    val bit = 1 shl b
-                    if ((m.bombsDroppedMask and bit) == 0 && t >= ts[b]) {
-                        m.bombsDroppedMask = m.bombsDroppedMask or bit
-                        onCarpetBombImpact(m.targetX + offsets[b], m.targetY + (b - 2) * 26f)
+            when (m.kind) {
+                AirMissionKind.B52_CARPET -> {
+                    for (b in 0 until 7) {
+                        val bit = 1 shl b
+                        val triggerT = 0.28f + b * 0.07f
+                        if ((m.stepMask and bit) == 0 && t >= triggerT) {
+                            m.stepMask = m.stepMask or bit
+                            val off = (b - 3) * 145f
+                            onB52Bomb(m.targetX + m.dirX * off, m.targetY + m.dirY * off)
+                        }
                     }
                 }
-            } else if (!m.payloadDropped && t >= 0.48f) {
-                m.payloadDropped = true
-                when (m.kind) {
-                    AirMissionKind.PARATROOPERS -> onDropParatroopers(m.targetX, m.targetY)
-                    AirMissionKind.AIRSTRIKE -> onDropAirstrike(m.targetX, m.targetY)
-                    AirMissionKind.CARPET_BOMB -> Unit
+                AirMissionKind.AC130_PASS -> {
+                    // 12 disparos pesados seguros en corredor sin dañar muros ni civiles
+                    for (s in 0 until 12) {
+                        val bit = 1 shl s
+                        val triggerT = 0.16f + s * 0.06f
+                        if ((m.stepMask and bit) == 0 && t >= triggerT) {
+                            m.stepMask = m.stepMask or bit
+                            val off = (s - 5.5f) * 95f
+                            onAc130Shot(m.x, m.y, m.targetX + m.dirX * off, m.targetY + m.dirY * off)
+                        }
+                    }
+                }
+                AirMissionKind.NAPALM_PASS -> {
+                    for (b in 0 until 6) {
+                        val bit = 1 shl b
+                        val triggerT = 0.26f + b * 0.08f
+                        if ((m.stepMask and bit) == 0 && t >= triggerT) {
+                            m.stepMask = m.stepMask or bit
+                            val off = (b - 2.5f) * 120f
+                            onNapalmDrop(m.targetX + m.dirX * off, m.targetY + m.dirY * off)
+                        }
+                    }
+                }
+                AirMissionKind.GAS_DROP,
+                AirMissionKind.CRUISE_STRIKE,
+                AirMissionKind.THERMOBARIC_STRIKE -> {
+                    if (!m.payloadDropped && t >= 0.5f) {
+                        m.payloadDropped = true
+                        onSingleStrike(m)
+                    }
                 }
             }
             if (m.progress >= 1f) it.remove()
         }
     }
 
-    fun selectVehicleAt(x: Float, y: Float, radius: Float = 48f): VehicleState? {
-        val hit = vehicles.minByOrNull { hypot(it.x - x, it.y - y) } ?: return null
-        return if (hypot(hit.x - x, hit.y - y) <= radius) hit else null
-    }
+    fun selectVehicleAt(x: Float, y: Float, radius: Float = 52f): VehicleState? =
+        vehicles.minByOrNull { hypot(it.x - x, it.y - y) }
+            ?.takeIf { hypot(it.x - x, it.y - y) <= radius }
 }

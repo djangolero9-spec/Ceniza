@@ -44,8 +44,8 @@ class OsmClient {
     private var lastNominatimCallMs = 0L
 
     companion object {
-        const val WORLD_SIZE = 3600f
-        private const val USER_AGENT = "BroteCeroAndroid/3.0 (https://brotecero.app; contact@brotecero.app)"
+        const val WORLD_SIZE = 4800f
+        private const val USER_AGENT = "BroteCeroAndroid/6.0 (https://brotecero.app; contact@brotecero.app)"
         private const val NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
         private val OVERPASS_MIRRORS = listOf(
             "https://overpass-api.de/api/interpreter",
@@ -135,7 +135,7 @@ class OsmClient {
         val qSW = fmtBox(south, west, midLat, midLon)
         val qSE = fmtBox(south, midLon, midLat, east)
 
-        // Capa 1: todas las vías principales y secundarias + agua + hitos reales (SIN qt 750 que corta ciudades a la mitad)
+        // Capa 1: vías principales y secundarias + agua + hitos reales
         val roadsWaterQuery = """
             [out:json][timeout:25];
             (
@@ -149,24 +149,22 @@ class OsmClient {
             out geom;
         """.trimIndent()
 
-        // Capa 2: edificios muestreados por los 4 cuadrantes para cobertura completa y uniforme
-        val buildingsQuery = """
-            [out:json][timeout:22];
-            ( way["building"]($qNW); ); out geom qt 110;
-            ( way["building"]($qNE); ); out geom qt 110;
-            ( way["building"]($qSW); ); out geom qt 110;
-            ( way["building"]($qSE); ); out geom qt 110;
-        """.trimIndent()
+        // Capa 2: 4 consultas ligeras independientes por cuadrante (evita timeouts en ciudades enormes como Bogotá)
+        val quadBoxes = listOf(qNW, qNE, qSW, qSE)
 
         var lastError: Throwable? = null
         var roadsRaw: String? = null
-        var buildingsRaw: String? = null
+        val buildingsRawParts = ArrayList<String>(4)
 
         for (mirror in OVERPASS_MIRRORS) {
             try {
                 roadsRaw = executeOverpass(mirror, roadsWaterQuery)
                 if (roadsRaw != null) {
-                    buildingsRaw = runCatching { executeOverpass(mirror, buildingsQuery) }.getOrNull()
+                    for (qb in quadBoxes) {
+                        val q = """[out:json][timeout:14];way["building"]($qb);out geom qt 190;"""
+                        val part = runCatching { executeOverpass(mirror, q) }.getOrNull()
+                        if (!part.isNullOrBlank()) buildingsRawParts.add(part)
+                    }
                     break
                 }
             } catch (e: Exception) {
@@ -179,7 +177,7 @@ class OsmClient {
         }
 
         try {
-            val sector = parseOverpassLayers(roadsRaw, buildingsRaw, name, lat, lon, south, north, west, east, populationHint)
+            val sector = parseOverpassLayers(roadsRaw, buildingsRawParts, name, lat, lon, south, north, west, east, populationHint)
             if (sector.roads.isEmpty()) {
                 return@withContext Result.failure(IOException("Esta zona no tiene suficientes calles registradas."))
             }
@@ -208,7 +206,7 @@ class OsmClient {
 
     private fun parseOverpassLayers(
         roadsRaw: String,
-        buildingsRaw: String?,
+        buildingsRawParts: List<String>,
         name: String,
         centerLat: Double,
         centerLon: Double,
@@ -295,7 +293,8 @@ class OsmClient {
                     else minorRoads.add(RoadSegment(mapped, width, false))
                 }
                 building.isNotEmpty() && mapped.size >= 3 -> {
-                    val poly = sanitizeBuilding(mapped)
+                    val hLvl = parseHeightLevel(tags)
+                    val poly = sanitizeBuilding(mapped, hLvl)
                     if (poly != null) {
                         val id = el.optLong("id", -1L)
                         if (id != -1L) seenBuildingIds.add(id)
@@ -329,15 +328,16 @@ class OsmClient {
             }
         }
 
-        // Procesar capa 2: edificios balanceados por 4 cuadrantes
-        if (!buildingsRaw.isNullOrBlank()) {
-            val el2 = JSONObject(buildingsRaw).optJSONArray("elements") ?: JSONArray()
+        // Procesar capa 2: edificios balanceados por 4 cuadrantes independientes
+        for (rawPart in buildingsRawParts) {
+            val el2 = JSONObject(rawPart).optJSONArray("elements") ?: continue
             for (i in 0 until el2.length()) {
-                if (buildings.size >= 440) break
+                if (buildings.size >= 620) break
                 val el = el2.optJSONObject(i) ?: continue
                 if (el.optString("type") != "way") continue
                 val id = el.optLong("id", -1L)
                 if (id != -1L && !seenBuildingIds.add(id)) continue
+                val tags = el.optJSONObject("tags")
                 val geom = el.optJSONArray("geometry") ?: continue
                 if (geom.length() < 3) continue
                 val mapped = ArrayList<Vec2>(min(geom.length(), 10))
@@ -348,18 +348,17 @@ class OsmClient {
                     if (pt != null) mapped.add(mapCoord(pt.optDouble("lat"), pt.optDouble("lon")))
                     j += step
                 }
-                sanitizeBuilding(mapped)?.let { buildings.add(it) }
+                sanitizeBuilding(mapped, parseHeightLevel(tags))?.let { buildings.add(it) }
             }
+        }
+
+        // Híbrido v7.0: si OSM devolvió calles con pocas manzanas (< 150), rellenar manzanas densas evitando vías y ríos.
+        if (buildings.size < 150) {
+            synthesizeMissingBlocks(buildings, roads, waters)
         }
 
         val finalLandmarks = ensureThreeLandmarks(landmarks, WORLD_SIZE)
         val density = (buildings.size + roads.size) / 4
-        val difficulty = when {
-            density > 165 -> 4
-            density > 110 -> 3
-            density > 65 -> 2
-            else -> 1
-        }
         val resolvedPop = when {
             populationHint >= 50_000L -> populationHint
             density > 165 -> 3_500_000L
@@ -367,12 +366,12 @@ class OsmClient {
             density > 65 -> 650_000L
             else -> 320_000L
         }
-        val cityScale = kotlin.math.sqrt((resolvedPop.coerceAtLeast(300_000L) / 600_000.0)).toFloat().coerceIn(1f, 5.2f)
+        val cityScale = kotlin.math.sqrt((resolvedPop.coerceAtLeast(300_000L) / 600_000.0)).toFloat().coerceIn(1f, 3.6f)
         val slug = "${String.format(Locale.US, "%.3f", centerLat)}_${String.format(Locale.US, "%.3f", centerLon)}"
             .replace(".", "_").replace("-", "m")
 
         return SectorData(
-            id = "osm_v4_$slug",
+            id = "osm_v7_$slug",
             name = name.take(36),
             regionLabel = buildString {
                 append(com.example.data.local.ColombiaCampaign.formatPopulation(resolvedPop))
@@ -391,19 +390,21 @@ class OsmClient {
             longitude = centerLon,
             worldSize = WORLD_SIZE,
             realPopulation = resolvedPop,
-            baseCivilians = (380f * (1f + (cityScale - 1f) * 0.25f)).toInt().coerceIn(360, 540),
+            baseCivilians = (760f + (cityScale - 1f) * 185f).toInt().coerceIn(740, 1280),
             initialZombies = (resolvedPop / 10L / 3L).toInt().coerceAtLeast(18_000),
-            startingBudget = (1750f * (1f + (cityScale - 1f) * 0.55f)).toInt(),
+            startingBudget = (2750f * (1f + (cityScale - 1f) * 0.22f)).toInt(),
             roads = roads,
             buildings = buildings,
             waterBodies = waters,
             hiddenOutbreakZones = listOf(
-                Vec2(180f, 180f),
-                Vec2(WORLD_SIZE - 190f, 180f),
-                Vec2(180f, WORLD_SIZE - 190f),
-                Vec2(WORLD_SIZE - 190f, WORLD_SIZE - 190f),
-                Vec2(WORLD_SIZE * 0.5f, 170f),
-                Vec2(WORLD_SIZE * 0.5f, WORLD_SIZE - 170f)
+                Vec2(220f, 220f),
+                Vec2(WORLD_SIZE - 220f, 220f),
+                Vec2(220f, WORLD_SIZE - 220f),
+                Vec2(WORLD_SIZE - 220f, WORLD_SIZE - 220f),
+                Vec2(WORLD_SIZE * 0.5f, 200f),
+                Vec2(WORLD_SIZE * 0.5f, WORLD_SIZE - 200f),
+                Vec2(200f, WORLD_SIZE * 0.5f),
+                Vec2(WORLD_SIZE - 200f, WORLD_SIZE * 0.5f)
             ),
             landmarks = finalLandmarks,
             suggestedSafeCenter = Vec2(finalLandmarks[0].x, finalLandmarks[0].y),
@@ -412,7 +413,65 @@ class OsmClient {
         )
     }
 
-    private fun sanitizeBuilding(mapped: List<Vec2>): BuildingPolygon? {
+    private fun parseHeightLevel(tags: JSONObject?): Int {
+        if (tags == null) return 1
+        val levels = tags.optString("building:levels", "").toIntOrNull()
+        if (levels != null) {
+            return when {
+                levels >= 6 -> 3
+                levels >= 3 -> 2
+                else -> 1
+            }
+        }
+        val bType = tags.optString("building", "")
+        return when (bType) {
+            "apartments", "commercial", "office", "hotel", "hospital", "tower" -> 3
+            "public", "civic", "school", "retail", "industrial" -> 2
+            else -> 1
+        }
+    }
+
+    private fun synthesizeMissingBlocks(
+        buildings: MutableList<BuildingPolygon>,
+        roads: List<RoadSegment>,
+        waters: List<WaterBody>
+    ) {
+        val step = 280f
+        var x = 220f
+        while (x < WORLD_SIZE - 220f && buildings.size < 280) {
+            var y = 220f
+            while (y < WORLD_SIZE - 220f && buildings.size < 280) {
+                val nearRoad = roads.any { r -> r.points.any { p -> hypot(p.x - x, p.y - y) < r.width + 64f } }
+                val nearWater = waters.any { w -> w.points.any { p -> hypot(p.x - x, p.y - y) < 150f } }
+                val nearBldg = buildings.any { b -> hypot(b.points[0].x - x, b.points[0].y - y) < 145f }
+                if (!nearRoad && !nearWater && !nearBldg) {
+                    val bw = 108f + ((x.toInt() xor y.toInt()) % 46)
+                    val bh = 98f + ((x.toInt() + y.toInt()) % 44)
+                    val distFromCenter = hypot(x - WORLD_SIZE * 0.5f, y - WORLD_SIZE * 0.5f)
+                    val hLvl = when {
+                        distFromCenter < 950f -> 3
+                        distFromCenter < 1650f -> 2
+                        else -> 1
+                    }
+                    buildings.add(
+                        BuildingPolygon(
+                            points = listOf(
+                                Vec2(x - bw * 0.5f, y - bh * 0.5f),
+                                Vec2(x + bw * 0.5f, y - bh * 0.5f),
+                                Vec2(x + bw * 0.5f, y + bh * 0.5f),
+                                Vec2(x - bw * 0.5f, y + bh * 0.5f)
+                            ),
+                            heightLevel = hLvl
+                        )
+                    )
+                }
+                y += step
+            }
+            x += step
+        }
+    }
+
+    private fun sanitizeBuilding(mapped: List<Vec2>, heightLevel: Int = 1): BuildingPolygon? {
         if (mapped.size < 3) return null
         var minX = Float.MAX_VALUE; var maxX = Float.MIN_VALUE
         var minY = Float.MAX_VALUE; var maxY = Float.MIN_VALUE
@@ -422,7 +481,7 @@ class OsmClient {
         }
         val bw = maxX - minX
         val bh = maxY - minY
-        return if (bw in 26f..460f && bh in 26f..460f) BuildingPolygon(simplifyPolygon(mapped, 8)) else null
+        return if (bw in 22f..760f && bh in 22f..760f) BuildingPolygon(simplifyPolygon(mapped, 8), heightLevel) else null
     }
 
     private fun ensureThreeLandmarks(raw: List<SectorLandmark>, w: Float): List<SectorLandmark> {

@@ -137,12 +137,11 @@ fun SectorMiniMap(
     Canvas(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(RadarVoid)
+            .background(Color(0xFF211F2D))
     ) {
         val sx = size.width / sector.worldSize
         val sy = size.height / sector.worldSize
 
-        // Agua táctica (ríos / bahías)
         for (w in sector.waterBodies) {
             if (w.points.size < 2) continue
             val path = Path().apply {
@@ -153,13 +152,12 @@ fun SectorMiniMap(
                 if (w.isPolygon) close()
             }
             if (w.isPolygon) {
-                drawPath(path, color = Color(0xFF0E3A58))
+                drawPath(path, color = Color(0xFF1E4C78))
             } else {
-                drawPath(path, color = Color(0xFF0E3A58), style = Stroke(width = (w.width * sx).coerceAtLeast(3f), cap = StrokeCap.Round))
+                drawPath(path, color = Color(0xFF1E4C78), style = Stroke(width = (w.width * sx).coerceAtLeast(3f), cap = StrokeCap.Round))
             }
         }
 
-        // Retícula sutil
         for (i in 1..4) {
             val x = size.width * (i / 5f)
             val y = size.height * (i / 5f)
@@ -167,7 +165,6 @@ fun SectorMiniMap(
             drawLine(MapGridLine, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
         }
 
-        // Vías
         for (r in sector.roads) {
             if (r.points.size < 2) continue
             val path = Path().apply {
@@ -178,12 +175,11 @@ fun SectorMiniMap(
             }
             drawPath(
                 path = path,
-                color = if (r.isMajor) MapRoadMajor else MapRoadMinor,
+                color = if (r.isMajor) Color(0xFF3C4359) else Color(0xFF2E3244),
                 style = Stroke(width = (r.width * sx * 0.9f).coerceAtLeast(1.1f), cap = StrokeCap.Round)
             )
         }
 
-        // Edificios
         for (b in sector.buildings) {
             if (b.points.size < 3) continue
             val path = Path().apply {
@@ -193,13 +189,17 @@ fun SectorMiniMap(
                 }
                 close()
             }
-            drawPath(path, color = MapBuildingFill)
-            drawPath(path, color = MapBuildingStroke, style = Stroke(width = 0.7f))
+            val fill = when (b.heightLevel) {
+                3 -> Color(0xFFB0A285)
+                2 -> Color(0xFF9E8F72)
+                else -> Color(0xFF85785F)
+            }
+            drawPath(path, color = fill)
+            drawPath(path, color = Color(0xFF574E3E), style = Stroke(width = 0.7f))
         }
 
-        // Centro táctico sugerido (sin revelar brotes ocultos)
         val sc = Offset(sector.suggestedSafeCenter.x * sx, sector.suggestedSafeCenter.y * sy)
-        drawCircle(RadarEmerald.copy(alpha = 0.2f), radius = 12f, center = sc)
+        drawCircle(RadarEmerald.copy(alpha = 0.22f), radius = 12f, center = sc)
         drawCircle(RadarEmerald, radius = 3.5f, center = sc)
     }
 }

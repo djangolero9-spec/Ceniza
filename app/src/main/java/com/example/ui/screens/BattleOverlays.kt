@@ -185,7 +185,7 @@ fun MissionOutcomeOverlay(
                         )
                         Text(outcome.rank.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            text = "${outcome.mode.label} · ${outcome.difficulty.label} · ${outcome.wavesCleared} zona(s) · ${outcome.elapsedSeconds}s",
+                            text = "${outcome.mode.label} · ${outcome.difficulty.label} · ${outcome.wavesCleared} nivel(es) · ${outcome.elapsedSeconds}s",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

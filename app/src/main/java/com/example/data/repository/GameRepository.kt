@@ -9,6 +9,7 @@ import com.example.data.model.DifficultyLevel
 import com.example.data.model.EffectiveQualityTier
 import com.example.data.model.GameMode
 import com.example.data.model.GameSettings
+import com.example.data.model.LoadoutConfig
 import com.example.data.model.MatchRank
 import com.example.data.model.MissionOutcome
 import com.example.data.model.OsmSearchResult
@@ -27,6 +28,7 @@ class GameRepository(
     private val osmClient: OsmClient = OsmClient()
 ) {
     val settings: StateFlow<GameSettings> = settingsStore.settings
+    val loadout: StateFlow<LoadoutConfig> = settingsStore.loadout
     val bundledSectors: List<SectorData> = BundledSectors.all
 
     val cachedSectors: Flow<List<SectorData>> = dao.observeCachedSectors()
@@ -69,6 +71,7 @@ class GameRepository(
     fun setSound(enabled: Boolean) = settingsStore.updateSound(enabled)
     fun setSfxVolume(vol: Float) = settingsStore.updateSfxVolume(vol)
     fun setAmbientVolume(vol: Float) = settingsStore.updateAmbientVolume(vol)
+    fun updateLoadout(config: LoadoutConfig) = settingsStore.updateLoadout(config)
 
     suspend fun searchOsmCities(query: String): Result<List<OsmSearchResult>> =
         osmClient.searchCities(query)
@@ -97,11 +100,16 @@ class GameRepository(
             val cached = withContext(Dispatchers.IO) {
                 dao.getSectorById(bundledSector.id)?.let { runCatching { SectorCodec.decodeToSector(it) }.getOrNull() }
             }
-            if (cached != null && cached.source == com.example.data.model.SectorSource.OSM && cached.roads.size >= 12) {
+            if (cached != null &&
+                cached.source == com.example.data.model.SectorSource.OSM &&
+                cached.roads.size >= 14 &&
+                cached.buildings.size >= 110 &&
+                cached.worldSize >= 4700f
+            ) {
                 return Result.success(cached)
             }
         }
-        val radius = if (bundledSector.id == "col_bogota") 1500 else 1350
+        val radius = if (bundledSector.id == "col_bogota") 2150 else 1850
         val fetched = osmClient.fetchSector(
             lat = bundledSector.latitude,
             lon = bundledSector.longitude,

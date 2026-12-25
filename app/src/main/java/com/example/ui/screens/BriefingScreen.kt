@@ -51,9 +51,11 @@ import com.example.data.model.DifficultyLevel
 import com.example.data.model.EffectiveQualityTier
 import com.example.data.model.GameMode
 import com.example.data.model.GameSettings
+import com.example.data.model.LoadoutConfig
 import com.example.data.model.QualityMode
 import com.example.data.model.SectorData
 import com.example.data.model.SectorSource
+import com.example.ui.components.DeckBuilderOverlay
 import com.example.ui.components.DifficultyBars
 import com.example.ui.components.SectorMiniMap
 import com.example.ui.components.StatPill
@@ -71,19 +73,34 @@ fun BriefingScreen(
     sector: SectorData,
     bestScore: Int?,
     settings: GameSettings,
+    loadout: LoadoutConfig,
     effectiveTier: EffectiveQualityTier,
     isRefreshingOsm: Boolean = false,
     noticeMessage: String? = null,
     onRefreshOsm: () -> Unit = {},
+    onUpdateLoadout: (LoadoutConfig) -> Unit = {},
     onQualityModeChange: (QualityMode) -> Unit,
-    onDeploy: (GameMode, DifficultyLevel) -> Unit,
+    onDeploy: (GameMode, DifficultyLevel, LoadoutConfig) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     var selectedMode by remember { mutableStateOf(GameMode.CAMPAIGN) }
     var selectedDifficulty by remember { mutableStateOf(DifficultyLevel.NORMAL) }
+    var showDeckEditor by remember { mutableStateOf(false) }
     val adjustedBudget = (sector.startingBudget * selectedDifficulty.startingBudgetScale).toInt()
     val isRealOsm = sector.source == SectorSource.OSM
+
+    if (showDeckEditor) {
+        DeckBuilderOverlay(
+            initialLoadout = loadout,
+            onSave = { updated ->
+                onUpdateLoadout(updated)
+                showDeckEditor = false
+            },
+            onDismiss = { showDeckEditor = false }
+        )
+        return
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().background(RadarVoid).windowInsetsPadding(WindowInsets.safeDrawing).navigationBarsPadding(),
@@ -180,16 +197,36 @@ fun BriefingScreen(
                 StatPill("RÉCORD", bestScore?.toString() ?: "—", OrdnanceAmber, Modifier.weight(1f))
             }
 
-            if (sector.landmarks.isNotEmpty()) {
-                Surface(shape = RoundedCornerShape(10.dp), color = CommandSurface, border = BorderStroke(1.dp, TacticalOutline), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("SECTORES REALES DE INTERÉS (SOBREVIVE OLEADAS)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        sector.landmarks.take(3).forEachIndexed { idx, lm ->
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.Flag, contentDescription = null, tint = if (idx == 0) RadarEmerald else OrdnanceAmber, modifier = Modifier.size(14.dp))
-                                Text("S${idx + 1}: ${lm.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                            }
+            // Mazo Táctico (Equipamiento 7 / Batalla PH 7 / Ventajas 3)
+            Surface(shape = RoundedCornerShape(10.dp), color = CommandSurface, border = BorderStroke(1.dp, AlliedCyan.copy(alpha = 0.5f)), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("MAZO DE COMBATE LISTO", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = AlliedCyan)
+                            Text(
+                                "Equip: ${loadout.equipmentDeck.joinToString(" · ") { it.shortLabel }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Batalla PH: ${loadout.battleDeck.joinToString(" · ") { it.shortLabel }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OutbreakCrimson
+                            )
+                            Text(
+                                "Ventajas: ${if (loadout.perks.isEmpty()) "Ninguna" else loadout.perks.joinToString(" · ") { it.title }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RadarEmerald
+                            )
                         }
+                    }
+                    OutlinedButton(
+                        onClick = { showDeckEditor = true },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, AlliedCyan),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("edit_deck_button")
+                    ) {
+                        Text("EDITAR MAZO (16 EQUIP · 15 PH · 6 VENTAJAS)", style = MaterialTheme.typography.labelLarge, color = AlliedCyan)
                     }
                 }
             }
@@ -262,7 +299,7 @@ fun BriefingScreen(
 
         Surface(color = CommandSurface, border = BorderStroke(1.dp, TacticalOutline), modifier = Modifier.fillMaxWidth()) {
             Button(
-                onClick = { onDeploy(selectedMode, selectedDifficulty) },
+                onClick = { onDeploy(selectedMode, selectedDifficulty, loadout) },
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RadarEmerald, contentColor = RadarVoid),
                 modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp).padding(16.dp).height(54.dp).testTag("deploy_sector_button")

@@ -11,7 +11,9 @@ class SafeZonePolygon(
     val vertices: List<Vec2>,
     val centerX: Float,
     val centerY: Float,
+    val areaSqMeters: Float,
     val enclosedBuildingCount: Int,
+    val paidCost: Int,
     var fallen: Boolean = false,
     var breachCount: Int = 0,
     var integrity: Float = 100f
@@ -27,8 +29,9 @@ class WallSegment(
     val y1: Float,
     val x2: Float,
     val y2: Float,
-    var hp: Float = 440f,
-    val maxHp: Float = 440f
+    var hp: Float = 1650f,
+    val maxHp: Float = 1650f,
+    val paidCost: Int = 0
 ) {
     val midX: Float get() = (x1 + x2) * 0.5f
     val midY: Float get() = (y1 + y2) * 0.5f
@@ -42,29 +45,47 @@ class GateStructure(
     val y: Float,
     val dirX: Float,
     val dirY: Float,
-    var isOpen: Boolean = true, // Pasiva: civiles/aliados SIEMPRE pasan; zombis quedan bloqueados hasta derribarla
-    var hp: Float = 520f,
-    val maxHp: Float = 520f
+    var isOpen: Boolean = true,
+    var hp: Float = 1850f,
+    val maxHp: Float = 1850f,
+    val paidCost: Int = 0
+)
+
+class CorridorPath(
+    val id: Int,
+    val points: List<Vec2>
+)
+
+class WaitPoint(
+    val id: Int,
+    val x: Float,
+    val y: Float,
+    val radius: Float = 165f
 )
 
 /**
- * Zonas seguras poligonales libres con puertas pasivas de un solo sentido:
- * Civiles, tropas y autobuses pasan libremente por las puertas sin trabarse;
- * los zombis son retenidos por muros y puertas hasta destruirlas.
+ * Zonas seguras poligonales con tope real de cobertura (29% o 37% con ventaja), máximo 4 zonas (5 con ventaja),
+ * costo progresivo ($100 + contorno + área), puertas pasivas, Corredores [Q] y Puntos de Espera [E].
  */
 class SafeZoneManager {
-    val zones = ArrayList<SafeZonePolygon>(10)
-    val walls = ArrayList<WallSegment>(360)
+    val zones = ArrayList<SafeZonePolygon>(8)
+    val walls = ArrayList<WallSegment>(380)
     val gates = ArrayList<GateStructure>(48)
+    val corridors = ArrayList<CorridorPath>(24)
+    val waitPoints = ArrayList<WaitPoint>(16)
 
     private var nextZoneId = 1
     private var nextWallId = 1
     private var nextGateId = 1
+    private var nextCorridorId = 1
+    private var nextWaitId = 1
 
     fun clear() {
         zones.clear()
         walls.clear()
         gates.clear()
+        corridors.clear()
+        waitPoints.clear()
     }
 
     fun calculatePerimeter(vertices: List<Vec2>): Float {
@@ -89,11 +110,31 @@ class SafeZoneManager {
         return abs(sum) * 0.5f
     }
 
+    fun activeCoverageRatio(worldSize: Float): Float {
+        val totalArea = (worldSize * worldSize).coerceAtLeast(1f)
+        val covered = zones.filter { !it.fallen }.sumOf { it.areaSqMeters.toDouble() }.toFloat()
+        return (covered / totalArea).coerceIn(0f, 1f)
+    }
+
     fun calculateZoneCost(vertices: List<Vec2>, enclosedBuildings: Int): Int {
         val perim = calculatePerimeter(vertices)
-        val wallCost = (perim * 0.08f).toInt()
-        val buildingCost = enclosedBuildings * 30
-        return (wallCost + buildingCost).coerceAtLeast(120)
+        val area = calculatePolygonArea(vertices)
+        val contourCost = (perim * 0.22f).toInt()
+        val areaCost = (area / 2600f).toInt()
+        val bldgCost = enclosedBuildings * 10
+        return (100 + contourCost + areaCost + bldgCost).coerceAtLeast(100)
+    }
+
+    fun canFitNewZone(
+        vertices: List<Vec2>,
+        worldSize: Float,
+        maxZones: Int,
+        maxCoverageRatio: Float
+    ): Boolean {
+        if (zones.count { !it.fallen } >= maxZones) return false
+        if (!isValidPolygon(vertices, worldSize)) return false
+        val newAreaRatio = calculatePolygonArea(vertices) / (worldSize * worldSize).coerceAtLeast(1f)
+        return activeCoverageRatio(worldSize) + newAreaRatio <= maxCoverageRatio + 0.002f
     }
 
     fun isValidPolygon(vertices: List<Vec2>, worldSize: Float): Boolean {
@@ -101,20 +142,29 @@ class SafeZoneManager {
         if (vertices.any { it.x < 30f || it.y < 30f || it.x > worldSize - 30f || it.y > worldSize - 30f }) return false
         val perim = calculatePerimeter(vertices)
         val area = calculatePolygonArea(vertices)
-        return perim in 300f..5800f && area >= 12_000f
+        return perim in 260f..9000f && area >= 10_000f
     }
 
-    fun addPolygonZone(vertices: List<Vec2>, enclosedBuildings: Int, addDefaultGate: Boolean = true): SafeZonePolygon {
+    fun addPolygonZone(
+        vertices: List<Vec2>,
+        enclosedBuildings: Int,
+        paidCost: Int = calculateZoneCost(vertices, enclosedBuildings),
+        hpScale: Float = 1f,
+        addDefaultGate: Boolean = true
+    ): SafeZonePolygon {
         var sx = 0f; var sy = 0f
         for (p in vertices) { sx += p.x; sy += p.y }
         val cx = sx / vertices.size
         val cy = sy / vertices.size
+        val area = calculatePolygonArea(vertices)
         val zone = SafeZonePolygon(
             id = nextZoneId++,
             vertices = vertices.toList(),
             centerX = cx,
             centerY = cy,
-            enclosedBuildingCount = enclosedBuildings
+            areaSqMeters = area,
+            enclosedBuildingCount = enclosedBuildings,
+            paidCost = paidCost
         )
         zones.add(zone)
 
@@ -122,25 +172,61 @@ class SafeZoneManager {
         for (i in vertices.indices) {
             val a = vertices[i]
             val b = vertices[(i + 1) % vertices.size]
-            buildEdge(zone.id, a.x, a.y, b.x, b.y, segLen)
+            buildEdge(zone.id, a.x, a.y, b.x, b.y, segLen, hpScale)
         }
 
         if (addDefaultGate && vertices.size >= 2) {
-            // Añadir 2 puertas opuestas por defecto para fluidez de civiles desde ambos lados
             val a = vertices[0]; val b = vertices[1]
-            placeGateNear((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
+            placeGateNear((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, hpScale = hpScale, cost = 0)
             if (vertices.size >= 3) {
                 val c = vertices[vertices.size / 2]
                 val d = vertices[(vertices.size / 2 + 1) % vertices.size]
-                placeGateNear((c.x + d.x) * 0.5f, (c.y + d.y) * 0.5f)
+                placeGateNear((c.x + d.x) * 0.5f, (c.y + d.y) * 0.5f, hpScale = hpScale, cost = 0)
             }
         }
         return zone
     }
 
-    private fun buildEdge(zoneId: Int, x1: Float, y1: Float, x2: Float, y2: Float, maxLen: Float) {
+    fun addManualWall(x1: Float, y1: Float, x2: Float, y2: Float, hpScale: Float = 1f, cost: Int = MANUAL_WALL_COST): WallSegment {
+        val w = WallSegment(
+            id = nextWallId++,
+            zoneId = -1,
+            x1 = x1, y1 = y1, x2 = x2, y2 = y2,
+            hp = 1650f * hpScale,
+            maxHp = 1650f * hpScale,
+            paidCost = cost
+        )
+        walls.add(w)
+        return w
+    }
+
+    fun addCorridor(points: List<Vec2>): CorridorPath? {
+        if (points.size < 2) return null
+        val path = CorridorPath(id = nextCorridorId++, points = points.toList())
+        corridors.add(path)
+        return path
+    }
+
+    fun addWaitPoint(x: Float, y: Float): WaitPoint {
+        val wp = WaitPoint(id = nextWaitId++, x = x, y = y)
+        waitPoints.add(wp)
+        return wp
+    }
+
+    fun refundAllZonesAndWalls(): Int {
+        val total = zones.sumOf { it.paidCost } +
+            walls.sumOf { it.paidCost } +
+            gates.sumOf { it.paidCost }
+        zones.clear()
+        walls.clear()
+        gates.clear()
+        return total
+    }
+
+    private fun buildEdge(zoneId: Int, x1: Float, y1: Float, x2: Float, y2: Float, maxLen: Float, hpScale: Float) {
         val dist = hypot(x2 - x1, y2 - y1)
         val count = max(1, (dist / maxLen).toInt())
+        val baseHp = 1650f * hpScale
         for (i in 0 until count) {
             val t0 = i.toFloat() / count
             val t1 = (i + 1).toFloat() / count
@@ -151,34 +237,88 @@ class SafeZoneManager {
                     x1 = x1 + (x2 - x1) * t0,
                     y1 = y1 + (y2 - y1) * t0,
                     x2 = x1 + (x2 - x1) * t1,
-                    y2 = y1 + (y2 - y1) * t1
+                    y2 = y1 + (y2 - y1) * t1,
+                    hp = baseHp,
+                    maxHp = baseHp
                 )
             )
         }
     }
 
-    fun placeGateNear(x: Float, y: Float): GateStructure? {
+    fun placeGateNear(x: Float, y: Float, hpScale: Float = 1f, cost: Int = GATE_COST): GateStructure? {
         var bestWall: WallSegment? = null
-        var bestDist = 96f
+        var bestDist = 115f
         for (w in walls) {
             if (w.isDestroyed) continue
-            val zone = zones.firstOrNull { it.id == w.zoneId } ?: continue
-            if (zone.fallen) continue
+            if (w.zoneId != -1 && zones.none { it.id == w.zoneId && !it.fallen }) continue
             val d = pointToSegDist(x, y, w.x1, w.y1, w.x2, w.y2)
             if (d < bestDist) { bestDist = d; bestWall = w }
         }
         val wall = bestWall ?: return null
-        val len = max(1f, hypot(wall.x2 - wall.x1, wall.y2 - wall.y1))
+        val vx = wall.x2 - wall.x1
+        val vy = wall.y2 - wall.y1
+        val len = max(1f, hypot(vx, vy))
+        val dirX = vx / len
+        val dirY = vy / len
+
+        val hpRatio = (wall.hp / wall.maxHp).coerceIn(0.25f, 1f)
+        val gMaxHp = 1850f * hpScale
+        walls.remove(wall)
+
+        if (len <= 52f) {
+            val gate = GateStructure(
+                id = nextGateId++,
+                zoneId = wall.zoneId,
+                x = wall.midX,
+                y = wall.midY,
+                dirX = dirX,
+                dirY = dirY,
+                hp = gMaxHp,
+                maxHp = gMaxHp,
+                paidCost = cost
+            )
+            gates.add(gate)
+            return gate
+        }
+
+        val halfGap = 22f
+        val rawT = (((x - wall.x1) * vx + (y - wall.y1) * vy) / (len * len)).coerceIn(0f, 1f)
+        val centerDist = (rawT * len).coerceIn(halfGap + 6f, len - halfGap - 6f)
+        val gx = wall.x1 + dirX * centerDist
+        val gy = wall.y1 + dirY * centerDist
+
+        val leftEndDist = centerDist - halfGap
+        if (leftEndDist >= 16f) {
+            walls.add(
+                WallSegment(
+                    id = nextWallId++,
+                    zoneId = wall.zoneId,
+                    x1 = wall.x1, y1 = wall.y1,
+                    x2 = wall.x1 + dirX * leftEndDist, y2 = wall.y1 + dirY * leftEndDist,
+                    hp = wall.maxHp * hpRatio, maxHp = wall.maxHp
+                )
+            )
+        }
+        val rightStartDist = centerDist + halfGap
+        if (len - rightStartDist >= 16f) {
+            walls.add(
+                WallSegment(
+                    id = nextWallId++,
+                    zoneId = wall.zoneId,
+                    x1 = wall.x1 + dirX * rightStartDist, y1 = wall.y1 + dirY * rightStartDist,
+                    x2 = wall.x2, y2 = wall.y2,
+                    hp = wall.maxHp * hpRatio, maxHp = wall.maxHp
+                )
+            )
+        }
+
         val gate = GateStructure(
             id = nextGateId++,
             zoneId = wall.zoneId,
-            x = wall.midX,
-            y = wall.midY,
-            dirX = (wall.x2 - wall.x1) / len,
-            dirY = (wall.y2 - wall.y1) / len,
-            isOpen = true
+            x = gx, y = gy, dirX = dirX, dirY = dirY,
+            hp = gMaxHp, maxHp = gMaxHp,
+            paidCost = cost
         )
-        walls.remove(wall)
         gates.add(gate)
         return gate
     }
@@ -190,19 +330,34 @@ class SafeZoneManager {
         zones.filter { !it.fallen }.minByOrNull { hypot(it.centerX - x, it.centerY - y) }
 
     fun nearestGate(x: Float, y: Float): GateStructure? =
-        gates.filter { g -> g.hp > 0f && zones.any { it.id == g.zoneId && !it.fallen } }
+        gates.filter { g -> g.hp > 0f && (g.zoneId == -1 || zones.any { it.id == g.zoneId && !it.fallen }) }
             .minByOrNull { hypot(it.x - x, it.y - y) }
 
-    /**
-     * Puertas pasivas de un solo sentido:
-     * - Civiles/aliados: pasan SIEMPRE por puertas intactas (y pueden entrar a la zona sin bloquearse).
-     * - Zombis: bloqueados tanto por muros como por puertas intactas hasta destruirlos.
-     */
+    fun sampleCorridorGuide(x: Float, y: Float): Vec2? {
+        var bestTarget: Vec2? = null
+        var bestD = 320f
+        for (c in corridors) {
+            for (i in 0 until c.points.lastIndex) {
+                val a = c.points[i]
+                val b = c.points[i + 1]
+                val d = hypot(a.x - x, a.y - y)
+                if (d < bestD) {
+                    bestD = d
+                    bestTarget = b
+                }
+            }
+        }
+        return bestTarget
+    }
+
+    fun nearestWaitPoint(x: Float, y: Float): WaitPoint? =
+        waitPoints.filter { hypot(it.x - x, it.y - y) < 420f }
+            .minByOrNull { hypot(it.x - x, it.y - y) }
+
     fun isBlockedByPerimeter(x: Float, y: Float, isZombie: Boolean): Boolean {
         if (!isZombie) {
-            // Si está cerca de una puerta intacta, dejar pasar libremente
             for (g in gates) {
-                if (g.hp > 0f && hypot(g.x - x, g.y - y) < 42f) return false
+                if (g.hp > 0f && hypot(g.x - x, g.y - y) < 44f) return false
             }
         }
         for (w in walls) {
@@ -219,7 +374,7 @@ class SafeZoneManager {
 
     fun damagePerimeterNear(x: Float, y: Float, dmg: Float): Boolean {
         for (g in gates) {
-            if (g.hp > 0f && hypot(g.x - x, g.y - y) < 36f) {
+            if (g.hp > 0f && hypot(g.x - x, g.y - y) < 38f) {
                 g.hp -= dmg
                 if (g.hp <= 0f) {
                     zones.firstOrNull { it.id == g.zoneId }?.let { it.breachCount++ }
@@ -228,7 +383,7 @@ class SafeZoneManager {
             }
         }
         for (w in walls) {
-            if (!w.isDestroyed && pointToSegDist(x, y, w.x1, w.y1, w.x2, w.y2) < 26f) {
+            if (!w.isDestroyed && pointToSegDist(x, y, w.x1, w.y1, w.x2, w.y2) < 28f) {
                 w.hp -= dmg
                 if (w.isDestroyed) {
                     zones.firstOrNull { it.id == w.zoneId }?.let { it.breachCount++ }
@@ -242,14 +397,14 @@ class SafeZoneManager {
     fun repairWallsNear(x: Float, y: Float, radius: Float, amount: Float) {
         val r2 = radius * radius
         for (w in walls) {
-            val z = zones.firstOrNull { it.id == w.zoneId } ?: continue
-            if (z.fallen || w.isDestroyed || w.hp >= w.maxHp) continue
+            if (w.zoneId != -1 && zones.none { it.id == w.zoneId && !it.fallen }) continue
+            if (w.isDestroyed || w.hp >= w.maxHp) continue
             val dx = w.midX - x; val dy = w.midY - y
             if (dx * dx + dy * dy <= r2) w.hp = min(w.maxHp, w.hp + amount)
         }
         for (g in gates) {
-            val z = zones.firstOrNull { it.id == g.zoneId } ?: continue
-            if (z.fallen || g.hp <= 0f || g.hp >= g.maxHp) continue
+            if (g.zoneId != -1 && zones.none { it.id == g.zoneId && !it.fallen }) continue
+            if (g.hp <= 0f || g.hp >= g.maxHp) continue
             val dx = g.x - x; val dy = g.y - y
             if (dx * dx + dy * dy <= r2) g.hp = min(g.maxHp, g.hp + amount)
         }
@@ -265,10 +420,10 @@ class SafeZoneManager {
                     zombiesInside++
                 }
             }
-            if (zombiesInside >= 10) {
-                z.integrity -= (zombiesInside * 0.7f) * dt
+            if (zombiesInside >= 16) {
+                z.integrity -= (zombiesInside * 0.36f) * dt
             } else if (z.integrity < 100f) {
-                z.integrity = min(100f, z.integrity + 3.0f * dt)
+                z.integrity = min(100f, z.integrity + 3.5f * dt)
             }
             if (z.integrity <= 0f) {
                 z.fallen = true
@@ -293,6 +448,9 @@ class SafeZoneManager {
     }
 
     companion object {
-        const val GATE_COST = 60
+        const val GATE_COST = 55
+        const val MANUAL_WALL_COST = 45
+        const val BASE_MAX_ZONES = 4
+        const val BASE_MAX_COVERAGE = 0.29f
     }
 }

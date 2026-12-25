@@ -4,8 +4,12 @@ import android.app.ActivityManager
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.view.Display
+import com.example.data.model.BattleCard
 import com.example.data.model.EffectiveQualityTier
+import com.example.data.model.EquipmentCard
 import com.example.data.model.GameSettings
+import com.example.data.model.LoadoutConfig
+import com.example.data.model.PerkCard
 import com.example.data.model.QualityMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +21,9 @@ class SettingsStore(context: Context) {
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<GameSettings> = _settings.asStateFlow()
+
+    private val _loadout = MutableStateFlow(loadLoadout())
+    val loadout: StateFlow<LoadoutConfig> = _loadout.asStateFlow()
 
     private fun loadSettings(): GameSettings {
         val modeName = prefs.getString(KEY_QUALITY_MODE, QualityMode.AUTO.name) ?: QualityMode.AUTO.name
@@ -31,6 +38,40 @@ class SettingsStore(context: Context) {
             ambientVolume = prefs.getFloat(KEY_AMB_VOL, 0.35f).coerceIn(0f, 1f),
             detectedTier = detectedTier
         )
+    }
+
+    private fun loadLoadout(): LoadoutConfig {
+        val eqRaw = prefs.getString(KEY_DECK_EQUIPMENT, null)
+        val btRaw = prefs.getString(KEY_DECK_BATTLE, null)
+        val pkRaw = prefs.getString(KEY_DECK_PERKS, null)
+
+        val eq = eqRaw?.split(',')?.mapNotNull { runCatching { EquipmentCard.valueOf(it) }.getOrNull() }
+            ?.distinct()?.take(LoadoutConfig.MAX_EQUIPMENT).orEmpty()
+            .ifEmpty { EquipmentCard.DEFAULT_DECK }
+
+        val bt = btRaw?.split(',')?.mapNotNull { runCatching { BattleCard.valueOf(it) }.getOrNull() }
+            ?.distinct()?.take(LoadoutConfig.MAX_BATTLE).orEmpty()
+            .ifEmpty { BattleCard.DEFAULT_DECK }
+
+        val pk = pkRaw?.split(',')?.mapNotNull { runCatching { PerkCard.valueOf(it) }.getOrNull() }
+            ?.distinct()?.take(LoadoutConfig.MAX_PERKS)
+            ?: PerkCard.DEFAULT_PERKS
+
+        return LoadoutConfig(equipmentDeck = eq, battleDeck = bt, perks = pk)
+    }
+
+    fun updateLoadout(config: LoadoutConfig) {
+        val normalized = LoadoutConfig(
+            equipmentDeck = config.equipmentDeck.distinct().take(LoadoutConfig.MAX_EQUIPMENT).ifEmpty { EquipmentCard.DEFAULT_DECK },
+            battleDeck = config.battleDeck.distinct().take(LoadoutConfig.MAX_BATTLE).ifEmpty { BattleCard.DEFAULT_DECK },
+            perks = config.perks.distinct().take(LoadoutConfig.MAX_PERKS)
+        )
+        prefs.edit()
+            .putString(KEY_DECK_EQUIPMENT, normalized.equipmentDeck.joinToString(",") { it.name })
+            .putString(KEY_DECK_BATTLE, normalized.battleDeck.joinToString(",") { it.name })
+            .putString(KEY_DECK_PERKS, normalized.perks.joinToString(",") { it.name })
+            .apply()
+        _loadout.value = normalized
     }
 
     fun updateQualityMode(mode: QualityMode) {
@@ -103,5 +144,8 @@ class SettingsStore(context: Context) {
         private const val KEY_SOUND = "sound"
         private const val KEY_SFX_VOL = "sfx_volume"
         private const val KEY_AMB_VOL = "ambient_volume"
+        private const val KEY_DECK_EQUIPMENT = "deck_equipment_v7"
+        private const val KEY_DECK_BATTLE = "deck_battle_v7"
+        private const val KEY_DECK_PERKS = "deck_perks_v7"
     }
 }

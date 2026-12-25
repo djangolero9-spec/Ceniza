@@ -31,6 +31,7 @@ fun BattleMinimap(
     frameTick: Int,
     camCenterWorld: Vec2,
     camSpanWorld: Float,
+    camSpanHeightWorld: Float = camSpanWorld,
     onJumpToWorld: (Vec2) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -99,7 +100,7 @@ fun BattleMinimap(
             }
 
             // Vehículos
-            for (v in engine.vehiclesAir.vehicles) {
+            for (v in engine.vehicles.vehicles) {
                 drawCircle(AlliedCyan, radius = 2.2f, center = Offset(v.x * s, v.y * s))
             }
 
@@ -109,13 +110,14 @@ fun BattleMinimap(
             }
 
             // Cámara actual
-            val half = (camSpanWorld * 0.5f) * s
+            val halfW = (camSpanWorld * 0.5f) * s
+            val halfH = (camSpanHeightWorld * 0.5f) * s
             val cx = camCenterWorld.x * s
             val cy = camCenterWorld.y * s
             drawRect(
                 color = Color.White.copy(alpha = 0.85f),
-                topLeft = Offset(cx - half, cy - half),
-                size = Size(half * 2f, half * 2f),
+                topLeft = Offset(cx - halfW, cy - halfH),
+                size = Size(halfW * 2f, halfH * 2f),
                 style = Stroke(width = 1.2f)
             )
         }

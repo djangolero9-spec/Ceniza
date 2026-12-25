@@ -7,62 +7,23 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircleOutline
-import androidx.compose.material.icons.filled.AirplanemodeActive
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DirectionsBoat
-import androidx.compose.material.icons.filled.DirectionsBus
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FlightTakeoff
-import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.LocalPolice
-import androidx.compose.material.icons.filled.MeetingRoom
-import androidx.compose.material.icons.filled.Paragliding
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Polyline
-import androidx.compose.material.icons.filled.Radio
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.TrackChanges
-import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,51 +38,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BattleCard
 import com.example.data.model.BattlePhase
-import com.example.data.model.BuildingRole
 import com.example.data.model.DifficultyLevel
-import com.example.data.model.DockTab
 import com.example.data.model.EffectiveQualityTier
-import com.example.data.model.ForceType
+import com.example.data.model.EquipmentCard
 import com.example.data.model.GameMode
 import com.example.data.model.GameSettings
+import com.example.data.model.InputMode
+import com.example.data.model.LoadoutConfig
+import com.example.data.model.MapRenderStyle
 import com.example.data.model.MissionOutcome
 import com.example.data.model.QualityMode
 import com.example.data.model.SectorData
-import com.example.data.model.StructureType
-import com.example.data.model.TroopType
+import com.example.data.model.TacticalAction
 import com.example.data.model.Vec2
-import com.example.data.model.ZoneTool
+import com.example.data.model.ViewMode
+import com.example.game.audio.SfxEvent
 import com.example.game.audio.TacticalAudioEngine
+import com.example.game.engine.EntityPool
 import com.example.game.engine.SimulationEngine
 import com.example.ui.theme.AlliedCyan
-import com.example.ui.theme.CommandSurface
 import com.example.ui.theme.CommandSurfaceElevated
 import com.example.ui.theme.OrdnanceAmber
-import com.example.ui.theme.OutbreakCrimson
 import com.example.ui.theme.RadarEmerald
-import com.example.ui.theme.RadarVoid
-import com.example.ui.theme.TacticalOutline
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.min
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -130,6 +86,7 @@ fun BattleScreen(
     sector: SectorData,
     mode: GameMode,
     difficulty: DifficultyLevel,
+    loadout: LoadoutConfig,
     initialTier: EffectiveQualityTier,
     settings: GameSettings,
     onSaveOutcome: (MissionOutcome) -> Unit,
@@ -140,24 +97,25 @@ fun BattleScreen(
     DisposableEffect(audio) { onDispose { audio.release() } }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    var zoom by remember { mutableFloatStateOf(1.15f) }
+    var zoom by remember { mutableFloatStateOf(1.22f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
     fun jumpCameraToWorld(target: Vec2) {
         if (canvasSize.width == 0 || canvasSize.height == 0) return
-        val baseSide = min(canvasSize.width, canvasSize.height).toFloat()
-        val drawSide = baseSide * zoom
+        val coverSide = max(canvasSize.width, canvasSize.height).toFloat()
+        val drawSide = coverSide * zoom
         val relX = (target.x / sector.worldSize) - 0.5f
         val relY = (target.y / sector.worldSize) - 0.5f
-        val maxPan = drawSide * 0.52f
-        panOffset = Offset((-relX * drawSide).coerceIn(-maxPan, maxPan), (-relY * drawSide).coerceIn(-maxPan, maxPan))
+        val maxPanX = ((drawSide - canvasSize.width) * 0.5f).coerceAtLeast(0f)
+        val maxPanY = ((drawSide - canvasSize.height) * 0.5f).coerceAtLeast(0f)
+        panOffset = Offset(
+            (-relX * drawSide).coerceIn(-maxPanX, maxPanX),
+            (-relY * drawSide).coerceIn(-maxPanY, maxPanY)
+        )
     }
 
-    val engine = remember(sector.id, mode, difficulty) {
-        SimulationEngine(sector, mode, difficulty, initialTier).also { sim ->
-            sim.onSfx = { ev -> audio.play(ev) }
-            sim.onCameraFocus = { target -> jumpCameraToWorld(target) }
-        }
+    val engine = remember(sector.id, mode, difficulty, loadout) {
+        SimulationEngine(sector, mode, difficulty, loadout, initialTier)
     }
 
     LaunchedEffect(canvasSize) {
@@ -171,57 +129,94 @@ fun BattleScreen(
     }
 
     var activeTier by remember(sector.id) { mutableStateOf(initialTier) }
-    val terrainBitmap = remember(sector.id, activeTier) { engine.world.renderTerrainBitmap(engine.profile) }
+    var viewMode by remember { mutableStateOf(ViewMode.CLASSES) }
+    var inputMode by remember { mutableStateOf(InputMode.CLICK) }
 
-    var draftVertices by remember { mutableStateOf<List<Vec2>>(emptyList()) }
-    var hud by remember(sector.id, mode, difficulty) { mutableStateOf(engine.snapshot(draftPoints = draftVertices)) }
-    var outcomeSaved by remember(sector.id, mode, difficulty) { mutableStateOf(false) }
-
-    LaunchedEffect(hud.phase) {
-        audio.setAmbientActive(hud.phase == BattlePhase.PLANNING || hud.phase == BattlePhase.ACTIVE || hud.phase == BattlePhase.INTERMISSION)
+    val terrainBitmap = remember(sector.id, activeTier, viewMode) {
+        engine.world.renderTerrainBitmap(engine.qualityProfile, viewMode)
     }
 
-    // 4 pestañas v3.0: ZONA, TROPAS, DEFENSA, FLOTA
-    var activeTab by remember { mutableStateOf(DockTab.ZONE) }
-    var selectedZoneTool by remember { mutableStateOf<ZoneTool?>(ZoneTool.SAFE_ZONE_POLY) }
-    var selectedTroopTool by remember { mutableStateOf<TroopType?>(null) }
-    var selectedStructTool by remember { mutableStateOf<StructureType?>(null) }
-    var selectedForceTool by remember { mutableStateOf<ForceType?>(null) }
-    var forceTargetPos by remember { mutableStateOf<Vec2?>(null) }
+    var hud by remember(sector.id, mode, difficulty, loadout) { mutableStateOf(engine.buildHudSnapshot()) }
+    var outcomeSaved by remember(sector.id, mode, difficulty, loadout) { mutableStateOf(false) }
+
+    var dockMode by remember { mutableIntStateOf(0) } // 0=Equip($), 1=Batalla(PH), 2=Zonas
+    var activeAction by remember { mutableStateOf(TacticalAction.DEPLOY_EQUIPMENT) }
+    var selectedEquipment by remember(loadout) { mutableStateOf<EquipmentCard?>(loadout.equipmentDeck.firstOrNull()) }
+    var selectedBattle by remember(loadout) { mutableStateOf<BattleCard?>(null) }
+    var wallStartPt by remember { mutableStateOf<Vec2?>(null) }
+    var showDatosPanel by remember { mutableStateOf(false) }
 
     var frameTick by remember { mutableIntStateOf(0) }
     var radarAngle by remember { mutableFloatStateOf(0f) }
 
+    LaunchedEffect(hud.phase) {
+        audio.setAmbientActive(
+            hud.phase == BattlePhase.PLANNING ||
+                hud.phase == BattlePhase.ACTIVE ||
+                hud.phase == BattlePhase.INTERMISSION
+        )
+        when (hud.phase) {
+            BattlePhase.VICTORY -> audio.play(SfxEvent.VICTORY)
+            BattlePhase.DEFEAT -> audio.play(SfxEvent.DEFEAT)
+            else -> Unit
+        }
+    }
+
     LaunchedEffect(engine, settings.qualityMode, settings.autoDegradeOnLowFps) {
-        var lastNanos = 0L; var lastRenderNanos = 0L
-        var hudTimer = 0f; var fpsFrames = 0; var fpsAccum = 0f
+        var lastNanos = 0L
+        var lastRenderNanos = 0L
+        var hudTimer = 0f
+        var fpsFrames = 0
+        var fpsAccum = 0f
+        var lowFpsStreak = 0
         while (true) {
             withFrameNanos { now ->
-                if (lastNanos == 0L) { lastNanos = now; lastRenderNanos = now; return@withFrameNanos }
+                if (lastNanos == 0L) {
+                    lastNanos = now
+                    lastRenderNanos = now
+                    return@withFrameNanos
+                }
                 val rawDt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
                 lastNanos = now
-                val minFrameNs = engine.profile.targetFrameMs
+                val minFrameNs = engine.qualityProfile.targetFrameMs
                 if (minFrameNs > 0L && (now - lastRenderNanos) < minFrameNs) return@withFrameNanos
                 lastRenderNanos = now
+
                 engine.step(rawDt)
                 radarAngle = (radarAngle + rawDt * 42f) % 360f
                 frameTick++
-                fpsFrames++; fpsAccum += rawDt
+
+                fpsFrames++
+                fpsAccum += rawDt
                 if (fpsAccum >= 0.9f) {
                     val fps = (fpsFrames / fpsAccum).roundToInt().coerceIn(1, 144)
-                    val downgraded = engine.reportFps(fps, settings.qualityMode == QualityMode.AUTO && settings.autoDegradeOnLowFps)
-                    if (downgraded != null) activeTier = downgraded
-                    fpsFrames = 0; fpsAccum = 0f
+                    engine.reportFps(fps)
+                    if (settings.qualityMode == QualityMode.AUTO && settings.autoDegradeOnLowFps) {
+                        if (fps < 22) {
+                            lowFpsStreak++
+                            if (lowFpsStreak >= 2 && activeTier != EffectiveQualityTier.LOW) {
+                                val nextTier = if (activeTier == EffectiveQualityTier.HIGH) EffectiveQualityTier.MEDIUM else EffectiveQualityTier.LOW
+                                activeTier = nextTier
+                                engine.setQualityTier(nextTier)
+                                lowFpsStreak = 0
+                            }
+                        } else {
+                            lowFpsStreak = 0
+                        }
+                    }
+                    fpsFrames = 0
+                    fpsAccum = 0f
                 }
+
                 hudTimer += rawDt
                 if (hudTimer >= 0.12f) {
                     hudTimer = 0f
-                    val collat = if (selectedForceTool == ForceType.AIRSTRIKE && forceTargetPos != null) {
-                        engine.countCiviliansInRadius(forceTargetPos!!.x, forceTargetPos!!.y, ForceType.AIRSTRIKE.radius)
-                    } else 0
-                    hud = engine.snapshot(collat, draftVertices)
+                    hud = engine.buildHudSnapshot()
                     val out = hud.outcome
-                    if (out != null && !outcomeSaved) { outcomeSaved = true; onSaveOutcome(out) }
+                    if (out != null && !outcomeSaved) {
+                        outcomeSaved = true
+                        onSaveOutcome(out)
+                    }
                 }
             }
         }
@@ -229,8 +224,8 @@ fun BattleScreen(
 
     fun screenToWorld(pt: Offset): Vec2? {
         if (canvasSize.width == 0 || canvasSize.height == 0) return null
-        val baseSide = min(canvasSize.width, canvasSize.height).toFloat()
-        val drawSide = baseSide * zoom
+        val coverSide = max(canvasSize.width, canvasSize.height).toFloat()
+        val drawSide = coverSide * zoom
         val originX = (canvasSize.width - drawSide) / 2f + panOffset.x
         val originY = (canvasSize.height - drawSide) / 2f + panOffset.y
         val wx = ((pt.x - originX) / drawSide) * sector.worldSize
@@ -238,11 +233,89 @@ fun BattleScreen(
         return if (wx in 0f..sector.worldSize && wy in 0f..sector.worldSize) Vec2(wx, wy) else null
     }
 
+    fun estimateHordeDirectionFrom(wx: Float, wy: Float): Pair<Float, Float> {
+        var bestDx = 1f
+        var bestDy = 0f
+        var bestD = 900f
+        for (i in 0 until engine.pool.highWaterMark) {
+            if (!EntityPool.isZombie(engine.pool.state[i])) continue
+            val dx = engine.pool.x[i] - wx
+            val dy = engine.pool.y[i] - wy
+            val d = hypot(dx, dy)
+            if (d in 25f..bestD) {
+                bestD = d
+                bestDx = dx / d
+                bestDy = dy / d
+            }
+        }
+        return bestDx to bestDy
+    }
+
+    fun handleTapAtWorld(world: Vec2) {
+        when (activeAction) {
+            TacticalAction.DRAW_SAFE_ZONE -> {
+                if (engine.addDraftVertex(world.x, world.y)) audio.play(SfxEvent.BUILD_CONFIRM)
+            }
+            TacticalAction.PLACE_WALL -> {
+                val start = wallStartPt
+                if (start == null) {
+                    wallStartPt = world
+                } else {
+                    if (engine.placeManualWallSegment(start.x, start.y, world.x, world.y)) {
+                        audio.play(SfxEvent.BUILD_CONFIRM)
+                    }
+                    wallStartPt = null
+                }
+            }
+            TacticalAction.PLACE_GATE -> {
+                if (engine.placeGateAt(world.x, world.y)) audio.play(SfxEvent.GATE_TOGGLE)
+            }
+            TacticalAction.DRAW_CORRIDOR -> {
+                engine.draftCorridorPoints.add(world)
+            }
+            TacticalAction.PLACE_WAIT_POINT -> {
+                if (engine.addWaitPoint(world.x, world.y)) audio.play(SfxEvent.RADIO_PING)
+            }
+            TacticalAction.UPGRADE_MODE -> {
+                val prevId = engine.selectedBuildingId
+                engine.selectAt(world.x, world.y)
+                if (engine.selectedBuildingId != -1 && engine.selectedBuildingId == prevId) {
+                    if (engine.upgradeBuilding(engine.selectedBuildingId)) audio.play(SfxEvent.BUILD_CONFIRM)
+                }
+            }
+            TacticalAction.DEPLOY_EQUIPMENT -> {
+                val card = selectedEquipment
+                if (card != null) {
+                    if (engine.deployEquipment(card, world.x, world.y)) {
+                        audio.play(SfxEvent.BUILD_CONFIRM)
+                    }
+                } else {
+                    engine.selectAt(world.x, world.y)
+                }
+            }
+            TacticalAction.CAST_BATTLE -> {
+                val card = selectedBattle
+                if (card != null) {
+                    val (dx, dy) = if (card.needsDirection) estimateHordeDirectionFrom(world.x, world.y) else (1f to 0f)
+                    if (engine.castBattleAbility(card, world.x, world.y, dx, dy)) {
+                        audio.play(SfxEvent.PARATROOP_DROP)
+                    }
+                } else {
+                    engine.selectAt(world.x, world.y)
+                }
+            }
+            TacticalAction.NONE -> {
+                engine.selectAt(world.x, world.y)
+            }
+        }
+        hud = engine.buildHudSnapshot()
+    }
+
     val camCenterWorld = remember(canvasSize, zoom, panOffset, sector.worldSize) {
         if (canvasSize.width == 0 || canvasSize.height == 0) sector.suggestedSafeCenter
         else {
-            val baseSide = min(canvasSize.width, canvasSize.height).toFloat()
-            val drawSide = baseSide * zoom
+            val coverSide = max(canvasSize.width, canvasSize.height).toFloat()
+            val drawSide = coverSide * zoom
             val originX = (canvasSize.width - drawSide) / 2f + panOffset.x
             val originY = (canvasSize.height - drawSide) / 2f + panOffset.y
             Vec2(
@@ -251,69 +324,157 @@ fun BattleScreen(
             )
         }
     }
-    val camSpanWorld = sector.worldSize / zoom.coerceAtLeast(1f)
+    val coverSidePx = max(canvasSize.width, canvasSize.height).toFloat().coerceAtLeast(1f)
+    val drawSidePx = coverSidePx * zoom.coerceAtLeast(0.6f)
+    val camSpanWorld = ((canvasSize.width.toFloat() / drawSidePx) * sector.worldSize).coerceIn(300f, sector.worldSize)
+    val camSpanHeightWorld = ((canvasSize.height.toFloat() / drawSidePx) * sector.worldSize).coerceIn(300f, sector.worldSize)
 
     BackHandler {
         when {
-            draftVertices.isNotEmpty() -> { draftVertices = emptyList(); hud = engine.snapshot(draftPoints = draftVertices) }
-            selectedForceTool != null -> { selectedForceTool = null; forceTargetPos = null }
-            hud.phase == BattlePhase.ACTIVE -> { engine.pauseIfActive(); hud = engine.snapshot() }
-            hud.phase == BattlePhase.PAUSED -> { engine.togglePause(); hud = engine.snapshot() }
+            showDatosPanel -> showDatosPanel = false
+            engine.draftVertices.isNotEmpty() -> {
+                engine.clearDraftZone(); hud = engine.buildHudSnapshot()
+            }
+            engine.draftCorridorPoints.isNotEmpty() -> {
+                engine.draftCorridorPoints.clear(); hud = engine.buildHudSnapshot()
+            }
+            wallStartPt != null -> wallStartPt = null
+            hud.selectedInfo != null -> {
+                engine.selectAt(-9999f, -9999f); hud = engine.buildHudSnapshot()
+            }
+            hud.phase == BattlePhase.ACTIVE -> {
+                engine.togglePause(); hud = engine.buildHudSnapshot()
+            }
+            hud.phase == BattlePhase.PAUSED -> {
+                engine.togglePause(); hud = engine.buildHudSnapshot()
+            }
             else -> onExit()
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(RadarVoid)) {
+    val paintStrokeActive = inputMode == InputMode.PAINT && (
+        (activeAction == TacticalAction.DEPLOY_EQUIPMENT && selectedEquipment?.paintable == true) ||
+            activeAction == TacticalAction.PLACE_WALL ||
+            activeAction == TacticalAction.DRAW_CORRIDOR
+        )
+
+    Box(modifier = Modifier.fillMaxSize().background(Color(MapRenderStyle.GROUND_HEX))) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { canvasSize = it }
-                .pointerInput(sector.worldSize) {
-                    detectTransformGestures { _, pan, gestureZoom, _ ->
-                        val newZoom = (zoom * gestureZoom).coerceIn(1f, 7.5f)
-                        zoom = newZoom
-                        val maxPan = (min(size.width, size.height) * newZoom) * 0.55f
-                        panOffset = Offset((panOffset.x + pan.x).coerceIn(-maxPan, maxPan), (panOffset.y + pan.y).coerceIn(-maxPan, maxPan))
-                    }
-                }
-                .pointerInput(selectedZoneTool, selectedTroopTool, selectedStructTool, selectedForceTool, draftVertices) {
-                    detectTapGestures { offset ->
-                        val world = screenToWorld(offset) ?: return@detectTapGestures
-                        when {
-                            selectedForceTool != null -> {
-                                forceTargetPos = world
-                                val collat = if (selectedForceTool == ForceType.AIRSTRIKE) {
-                                    engine.countCiviliansInRadius(world.x, world.y, ForceType.AIRSTRIKE.radius)
-                                } else 0
-                                hud = engine.snapshot(collat, draftVertices)
+                .pointerInput(paintStrokeActive, activeAction, selectedEquipment, sector.worldSize) {
+                    if (paintStrokeActive) {
+                        awaitEachGesture {
+                            val first = awaitFirstDown(requireUnconsumed = false)
+                            var lastWorld = screenToWorld(first.position)
+                            var lastWallPt = lastWorld
+                            if (lastWorld != null) {
+                                when (activeAction) {
+                                    TacticalAction.DEPLOY_EQUIPMENT -> {
+                                        val card = selectedEquipment
+                                        if (card != null && engine.deployEquipment(card, lastWorld.x, lastWorld.y)) {
+                                            audio.play(SfxEvent.BUILD_CONFIRM)
+                                        }
+                                    }
+                                    TacticalAction.DRAW_CORRIDOR -> engine.draftCorridorPoints.add(lastWorld)
+                                    else -> Unit
+                                }
+                                hud = engine.buildHudSnapshot()
                             }
-                            selectedZoneTool == ZoneTool.SAFE_ZONE_POLY -> {
-                                // Si toca cerca del primer vértice con >=3 puntos, cierra automáticamente
-                                if (draftVertices.size >= 3 && hypot(world.x - draftVertices[0].x, world.y - draftVertices[0].y) < 105f / zoom.coerceAtLeast(1f) * 2.2f) {
-                                    if (engine.closePolygonSafeZone(draftVertices)) draftVertices = emptyList()
-                                    hud = engine.snapshot(draftPoints = draftVertices)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size >= 2) {
+                                    // Dos dedos siguen permitiendo mover/zoom incluso en Modo Pintura
+                                    val c0 = pressed[0]
+                                    val c1 = pressed[1]
+                                    val prev0 = c0.previousPosition
+                                    val prev1 = c1.previousPosition
+                                    val prevDist = hypot(prev1.x - prev0.x, prev1.y - prev0.y).coerceAtLeast(1f)
+                                    val curDist = hypot(c1.position.x - c0.position.x, c1.position.y - c0.position.y).coerceAtLeast(1f)
+                                    val pan = ((c0.position + c1.position) - (prev0 + prev1)) * 0.5f
+                                    val newZoom = (zoom * (curDist / prevDist)).coerceIn(0.75f, 5.5f)
+                                    zoom = newZoom
+                                    val coverSide = max(size.width, size.height).toFloat()
+                                    val drawSide = coverSide * newZoom
+                                    val maxPanX = ((drawSide - size.width) * 0.5f).coerceAtLeast(0f)
+                                    val maxPanY = ((drawSide - size.height) * 0.5f).coerceAtLeast(0f)
+                                    panOffset = Offset(
+                                        (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                                        (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY)
+                                    )
+                                    pressed.forEach { it.consume() }
                                 } else {
-                                    draftVertices = draftVertices + world
-                                    hud = engine.snapshot(draftPoints = draftVertices)
+                                    val ch = pressed.first()
+                                    if (ch.positionChanged()) {
+                                        val w = screenToWorld(ch.position)
+                                        if (w != null) {
+                                            when (activeAction) {
+                                                TacticalAction.DEPLOY_EQUIPMENT -> {
+                                                    val card = selectedEquipment
+                                                    if (card != null) {
+                                                        val minStep = if (card.isBuildingUnit) 18f else 42f
+                                                        if (lastWorld == null || hypot(w.x - lastWorld.x, w.y - lastWorld.y) >= minStep) {
+                                                            if (engine.deployEquipment(card, w.x, w.y)) {
+                                                                audio.play(SfxEvent.BUILD_CONFIRM)
+                                                            }
+                                                            lastWorld = w
+                                                            hud = engine.buildHudSnapshot()
+                                                        }
+                                                    }
+                                                }
+                                                TacticalAction.PLACE_WALL -> {
+                                                    val start = lastWallPt
+                                                    if (start != null && hypot(w.x - start.x, w.y - start.y) >= 85f) {
+                                                        if (engine.placeManualWallSegment(start.x, start.y, w.x, w.y)) {
+                                                            audio.play(SfxEvent.BUILD_CONFIRM)
+                                                            hud = engine.buildHudSnapshot()
+                                                        }
+                                                        lastWallPt = w
+                                                    }
+                                                }
+                                                TacticalAction.DRAW_CORRIDOR -> {
+                                                    if (lastWorld == null || hypot(w.x - lastWorld.x, w.y - lastWorld.y) >= 65f) {
+                                                        engine.draftCorridorPoints.add(w)
+                                                        lastWorld = w
+                                                        hud = engine.buildHudSnapshot()
+                                                    }
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
+                                        ch.consume()
+                                    }
                                 }
                             }
-                            selectedZoneTool == ZoneTool.GATE -> {
-                                engine.placeGate(world.x, world.y)
-                                hud = engine.snapshot()
+                            if (activeAction == TacticalAction.DRAW_CORRIDOR && engine.draftCorridorPoints.size >= 2) {
+                                engine.addCorridorPath(engine.draftCorridorPoints.toList())
+                                engine.draftCorridorPoints.clear()
+                                hud = engine.buildHudSnapshot()
                             }
-                            selectedTroopTool != null -> {
-                                engine.deployTroop(selectedTroopTool!!, world.x, world.y)
-                                hud = engine.snapshot()
-                            }
-                            selectedStructTool != null -> {
-                                val hit = engine.trySelectOrCommandAt(world.x, world.y)
-                                if (!hit) engine.placeStructure(selectedStructTool!!, world.x, world.y)
-                                hud = engine.snapshot()
-                            }
-                            else -> {
-                                engine.trySelectOrCommandAt(world.x, world.y)
-                                hud = engine.snapshot()
-                            }
+                        }
+                    } else {
+                        detectTransformGestures { _, pan, gestureZoom, _ ->
+                            val newZoom = (zoom * gestureZoom).coerceIn(0.75f, 5.5f)
+                            zoom = newZoom
+                            val coverSide = max(size.width, size.height).toFloat()
+                            val drawSide = coverSide * newZoom
+                            val maxPanX = ((drawSide - size.width) * 0.5f).coerceAtLeast(0f)
+                            val maxPanY = ((drawSide - size.height) * 0.5f).coerceAtLeast(0f)
+                            panOffset = Offset(
+                                (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                                (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY)
+                            )
+                        }
+                    }
+                }
+                .pointerInput(paintStrokeActive, activeAction, selectedEquipment, selectedBattle, wallStartPt) {
+                    if (!paintStrokeActive) {
+                        detectTapGestures { offset ->
+                            val world = screenToWorld(offset) ?: return@detectTapGestures
+                            handleTapAtWorld(world)
                         }
                     }
                 }
@@ -321,392 +482,288 @@ fun BattleScreen(
             @Suppress("UNUSED_EXPRESSION")
             frameTick
 
-            val baseSide = min(size.width, size.height)
-            val drawSide = baseSide * zoom
+            val coverSide = max(size.width, size.height)
+            val drawSide = coverSide * zoom
             val originX = (size.width - drawSide) / 2f + panOffset.x
             val originY = (size.height - drawSide) / 2f + panOffset.y
             val scale = drawSide / sector.worldSize
 
-            val minWx = ((-originX) / scale) - 50f
-            val minWy = ((-originY) / scale) - 50f
-            val maxWx = ((size.width - originX) / scale) + 50f
-            val maxWy = ((size.height - originY) / scale) + 50f
+            val minWx = ((-originX) / scale) - 55f
+            val minWy = ((-originY) / scale) - 55f
+            val maxWx = ((size.width - originX) / scale) + 55f
+            val maxWy = ((size.height - originY) / scale) + 55f
 
             withTransform({ translate(left = originX, top = originY) }) {
                 drawImage(terrainBitmap, dstOffset = IntOffset.Zero, dstSize = IntSize(drawSide.roundToInt(), drawSide.roundToInt()))
 
-                if (engine.profile.drawRadarSweep) {
+                if (engine.qualityProfile.drawRadarSweep) {
                     val r = drawSide * 0.48f
                     val center = Offset(drawSide * 0.5f, drawSide * 0.5f)
-                    drawArc(RadarEmerald.copy(alpha = 0.045f), radarAngle - 24f, 24f, true, Offset(center.x - r, center.y - r), Size(r * 2f, r * 2f))
+                    drawArc(RadarEmerald.copy(alpha = 0.04f), radarAngle - 24f, 24f, true, Offset(center.x - r, center.y - r), Size(r * 2f, r * 2f))
                     val a = radarAngle * (PI.toFloat() / 180f)
-                    drawLine(RadarEmerald.copy(alpha = 0.2f), center, Offset(center.x + cos(a) * r, center.y + sin(a) * r), strokeWidth = 1.4f)
+                    drawLine(RadarEmerald.copy(alpha = 0.16f), center, Offset(center.x + cos(a) * r, center.y + sin(a) * r), strokeWidth = 1.4f)
                 }
 
-                drawSafeZonesAndPerimeter(engine, scale)
-                drawFunctionalBuildingsAndObjectives(engine, scale, radarAngle)
-                drawStructuresAndRooftops(engine, scale)
+                drawBridgesAndSafeZones(engine, scale)
+                drawOccupiedBuildings(engine, scale, radarAngle, viewMode)
+                drawHazardsAndStreetUnits(engine, scale)
                 drawEntitiesCulled(engine, scale, minWx, minWy, maxWx, maxWy)
                 drawVehiclesAndAir(engine, scale, radarAngle)
                 drawEffectsLayer(engine, scale)
 
-                if (draftVertices.isNotEmpty()) {
-                    drawDraftPolygon(draftVertices, engine, scale, canAfford = hud.draftZoneValid)
-                }
+                drawDraftPolygon(
+                    draftVertices = engine.draftVertices,
+                    draftCorridor = engine.draftCorridorPoints,
+                    engine = engine,
+                    scale = scale,
+                    canAfford = hud.draftZoneValid
+                )
 
-                val ft = selectedForceTool; val fp = forceTargetPos
-                if (ft != null && fp != null) {
-                    val c = Offset(fp.x * scale, fp.y * scale)
-                    val col = if (ft == ForceType.AIRSTRIKE) OutbreakCrimson else AlliedCyan
-                    drawCircle(col.copy(alpha = 0.16f), radius = ft.radius * scale, center = c)
-                    drawCircle(col, radius = ft.radius * scale, center = c, style = Stroke(width = 2.2f))
+                val wStart = wallStartPt
+                if (wStart != null && activeAction == TacticalAction.PLACE_WALL) {
+                    drawCircle(AlliedCyan, radius = 7f, center = Offset(wStart.x * scale, wStart.y * scale))
+                    drawCircle(AlliedCyan.copy(alpha = 0.35f), radius = 16f, center = Offset(wStart.x * scale, wStart.y * scale), style = Stroke(width = 1.5f))
                 }
             }
         }
 
-        // HUD Superior
+        // HUD Superior + Minimapa + Panel Datos
         Column(
-            modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing).align(Alignment.TopCenter).padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .align(Alignment.TopCenter),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = CommandSurface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, TacticalOutline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { if (hud.phase == BattlePhase.PLANNING) onExit() else { engine.togglePause(); hud = engine.snapshot() } }, modifier = Modifier.testTag("battle_pause_button")) {
-                        Icon(if (hud.phase == BattlePhase.PAUSED) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = "Pausa")
+            BattleTopHud(
+                hud = hud,
+                showDatosPanel = showDatosPanel,
+                onToggleDatos = { showDatosPanel = !showDatosPanel },
+                onTogglePause = {
+                    if (hud.phase == BattlePhase.PLANNING) onExit()
+                    else {
+                        engine.togglePause()
+                        hud = engine.buildHudSnapshot()
                     }
-                    Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        HudStat("CIV", "${hud.civiliansAlive + hud.civiliansEvacuated + hud.civiliansSheltered + hud.civiliansInBuses}", AlliedCyan)
-                        HudStat("HORDA", compactNum(hud.hordeRemainingTotal), OutbreakCrimson)
-                        HudStat("REF", "${hud.civiliansSheltered}", Color(0xFF4CF2B5))
-                        HudStat("$", "${hud.budget}", RadarEmerald)
+                },
+                onSelectSpeed = { spd ->
+                    engine.setSpeedMultiplier(spd)
+                    hud = engine.buildHudSnapshot()
+                }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                // Indicador compacto de herramienta activa o Datos
+                if (showDatosPanel) {
+                    DatosTelemetryCard(hud = hud, onClose = { showDatosPanel = false })
+                } else {
+                    val hintText = when {
+                        inputMode == InputMode.PAINT && paintStrokeActive -> "Modo Pintura activo · arrastra sobre el mapa (2 dedos mueven)"
+                        activeAction == TacticalAction.CAST_BATTLE && selectedBattle != null -> "Toca objetivo para ${selectedBattle!!.title} (${selectedBattle!!.phCost} PH)"
+                        activeAction == TacticalAction.PLACE_WALL && wallStartPt != null -> "Toca el punto final del Muro"
+                        else -> "${hud.wavePhaseLabel} · 1 dot=${hud.swarmWeight}z · Edif. derr: ${hud.buildingsDestroyed}"
                     }
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (hud.speedMultiplier > 1) OrdnanceAmber.copy(alpha = 0.2f) else Color.Transparent,
-                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp)).clickable { engine.cycleSpeed(); hud = engine.snapshot() }.padding(horizontal = 10.dp, vertical = 14.dp).testTag("battle_speed_button")
+                        color = CommandSurfaceElevated.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, AlliedCyan.copy(alpha = 0.35f))
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.FastForward, contentDescription = "Velocidad", tint = if (hud.speedMultiplier > 1) OrdnanceAmber else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                            Text("${hud.speedMultiplier}x", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = if (hud.speedMultiplier > 1) OrdnanceAmber else MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
-                    Surface(shape = RoundedCornerShape(4.dp), color = CommandSurface.copy(alpha = 0.88f), border = BorderStroke(1.dp, TacticalOutline)) {
-                        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            val topLabel = when (hud.phase) {
-                                BattlePhase.PLANNING -> "ZONA ${hud.currentDistrict}/${hud.totalDistricts} · ${hud.currentDistrictName}"
-                                BattlePhase.INTERMISSION -> "PREPARA ZONA ${hud.currentDistrict} · SIN RELOJ"
-                                else -> "Z${hud.currentDistrict} · ${hud.wavePhaseLabel} (${hud.zombiesActive} activos)"
-                            }
-                            Text(topLabel, style = MaterialTheme.typography.labelSmall, color = RadarEmerald, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (hud.phase == BattlePhase.ACTIVE) {
-                                LinearProgressIndicator(
-                                    progress = { hud.waveProgress },
-                                    color = OutbreakCrimson,
-                                    trackColor = CommandSurfaceElevated,
-                                    modifier = Modifier.width(185.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
-                                )
-                            }
-                        }
-                    }
-                    Surface(shape = RoundedCornerShape(4.dp), color = CommandSurface.copy(alpha = 0.85f), border = BorderStroke(1.dp, TacticalOutline)) {
-                        val fpsText = if (settings.showFpsCounter) "${hud.fps} FPS · " else ""
-                        val ammoText = if (hud.outOfAmmoCount > 0) " · ⚠${hud.outOfAmmoCount} sin mun." else ""
-                        Text("${fpsText}${hud.effectiveTier.label} · 1 dot=${hud.swarmWeight}z · Anf:${hud.amphibiousActive}$ammoText", style = MaterialTheme.typography.labelSmall, color = if (hud.outOfAmmoCount > 0) OrdnanceAmber else AlliedCyan, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                        Text(
+                            text = hintText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (inputMode == InputMode.PAINT) OrdnanceAmber else AlliedCyan,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
-                BattleMinimap(engine, frameTick, camCenterWorld, camSpanWorld, onJumpToWorld = { jumpCameraToWorld(it) })
+                BattleMinimap(
+                    engine = engine,
+                    frameTick = frameTick,
+                    camCenterWorld = camCenterWorld,
+                    camSpanWorld = camSpanWorld,
+                    camSpanHeightWorld = camSpanHeightWorld,
+                    onJumpToWorld = { jumpCameraToWorld(it) }
+                )
             }
 
             AnimatedVisibility(visible = hud.statusNotice != null, enter = fadeIn(), exit = fadeOut()) {
                 hud.statusNotice?.let { msg ->
-                    Surface(shape = RoundedCornerShape(6.dp), color = CommandSurfaceElevated.copy(alpha = 0.94f), border = BorderStroke(1.dp, OrdnanceAmber.copy(alpha = 0.7f)), modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                        Text(msg, style = MaterialTheme.typography.labelMedium, color = OrdnanceAmber, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = CommandSurfaceElevated.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, OrdnanceAmber.copy(alpha = 0.7f)),
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OrdnanceAmber,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
                     }
                 }
             }
         }
 
-        // Dock inferior
+        // Dock inferior + Inspector de Edificio NV1-3
         Column(
-            modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Barra de trazado de polígono libre
-            if (draftVertices.isNotEmpty() && selectedZoneTool == ZoneTool.SAFE_ZONE_POLY) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = CommandSurface.copy(alpha = 0.96f),
-                    border = BorderStroke(1.dp, if (hud.draftZoneValid || draftVertices.size < 3) RadarEmerald else OutbreakCrimson),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${draftVertices.size} pts · ${hud.draftBuildingsCount} edif.", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = AlliedCyan)
-                            Text(
-                                text = if (draftVertices.size < 3) "Toca más puntos para formar el área" else "Costo estimado: $${hud.draftZoneCost}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (draftVertices.size >= 3 && !hud.draftZoneValid) OutbreakCrimson else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            val sel = hud.selectedInfo
+            if (sel != null && hud.draftPointsCount == 0 && engine.draftCorridorPoints.isEmpty()) {
+                BuildingUpgradeInspectorCard(
+                    info = sel,
+                    budget = hud.budget,
+                    deckEquipment = loadout.equipmentDeck,
+                    onAssignCard = { card ->
+                        val b = engine.buildingRoles.findById(sel.id)
+                        if (b != null && engine.deployEquipment(card, b.centerX, b.centerY)) {
+                            audio.play(SfxEvent.BUILD_CONFIRM)
                         }
-                        IconButton(onClick = { draftVertices = draftVertices.dropLast(1); hud = engine.snapshot(draftPoints = draftVertices) }) {
-                            Icon(Icons.Default.Undo, contentDescription = "Deshacer último punto")
-                        }
-                        IconButton(onClick = { draftVertices = emptyList(); hud = engine.snapshot(draftPoints = draftVertices) }) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancelar trazo")
-                        }
-                        Button(
-                            onClick = {
-                                if (engine.closePolygonSafeZone(draftVertices)) draftVertices = emptyList()
-                                hud = engine.snapshot(draftPoints = draftVertices)
-                            },
-                            enabled = draftVertices.size >= 3,
-                            shape = RoundedCornerShape(6.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = RadarEmerald, contentColor = RadarVoid),
-                            modifier = Modifier.height(48.dp).testTag("close_polygon_button")
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("CERRAR", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
-                        }
+                        hud = engine.buildHudSnapshot()
+                    },
+                    onUpgrade = { bId ->
+                        if (engine.upgradeBuilding(bId)) audio.play(SfxEvent.BUILD_CONFIRM)
+                        hud = engine.buildHudSnapshot()
+                    },
+                    onRefund = {
+                        engine.refundSelectedEntity()
+                        hud = engine.buildHudSnapshot()
+                    },
+                    onClose = {
+                        engine.selectAt(-9999f, -9999f)
+                        hud = engine.buildHudSnapshot()
                     }
-                }
+                )
             }
 
-            // Confirmación de Flota / Apoyo
-            val ft = selectedForceTool
-            if (ft != null) {
-                val isBombard = ft == ForceType.AIRSTRIKE || ft == ForceType.CARPET_BOMB
-                val accent = when (ft) {
-                    ForceType.AIRSTRIKE -> OutbreakCrimson
-                    ForceType.CARPET_BOMB -> OrdnanceAmber
-                    else -> AlliedCyan
-                }
-                Surface(shape = RoundedCornerShape(8.dp), color = CommandSurface.copy(alpha = 0.96f), border = BorderStroke(1.dp, accent), modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(ft.label.uppercase(), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = accent)
-                            Text(
-                                text = when {
-                                    forceTargetPos == null -> if (ft.waterOnly) "Toca un área de AGUA" else if (ft == ForceType.CARPET_BOMB) "Toca el centro de la línea de demolición" else "Toca una calle o destino"
-                                    isBombard && hud.previewCollateralCount > 0 -> "¡${hud.previewCollateralCount} civiles en impacto!"
-                                    else -> "Listo · $${ft.cost}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isBombard && hud.previewCollateralCount > 0) OutbreakCrimson else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            BattleBottomBar(
+                hud = hud,
+                loadout = loadout,
+                hasWater = sector.hasWater,
+                dockMode = dockMode,
+                activeAction = activeAction,
+                selectedEquipment = selectedEquipment,
+                selectedBattle = selectedBattle,
+                viewMode = viewMode,
+                inputMode = inputMode,
+                draftCorridorCount = engine.draftCorridorPoints.size,
+                onSelectDockMode = { modeIdx ->
+                    dockMode = modeIdx
+                    wallStartPt = null
+                    when (modeIdx) {
+                        0 -> {
+                            activeAction = TacticalAction.DEPLOY_EQUIPMENT
+                            if (selectedEquipment == null) selectedEquipment = loadout.equipmentDeck.firstOrNull()
                         }
-                        if (forceTargetPos != null) {
-                            Button(
-                                onClick = {
-                                    engine.deployForce(ft, forceTargetPos!!.x, forceTargetPos!!.y)
-                                    selectedForceTool = null; forceTargetPos = null; hud = engine.snapshot()
-                                },
-                                shape = RoundedCornerShape(6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = if (ft == ForceType.AIRSTRIKE) Color.White else RadarVoid),
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Text("DESPLEGAR", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
-                            }
+                        1 -> {
+                            activeAction = TacticalAction.CAST_BATTLE
+                            if (selectedBattle == null) selectedBattle = loadout.battleDeck.firstOrNull()
                         }
-                        IconButton(onClick = { selectedForceTool = null; forceTargetPos = null }) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancelar")
+                        else -> {
+                            activeAction = TacticalAction.DRAW_SAFE_ZONE
                         }
                     }
-                }
-            }
-
-            // Inspector de edificio real (asignar rol táctico) o entidad seleccionada
-            hud.selectedInfo?.let { info ->
-                if (ft == null && draftVertices.isEmpty()) {
-                    if (info.isBuilding && info.buildingCaptured) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = CommandSurface.copy(alpha = 0.96f), border = BorderStroke(1.dp, AlliedCyan), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("EDIFICIO CAPTURADO · ${info.title.uppercase()}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = AlliedCyan)
-                                    if (info.buildingRole != BuildingRole.NONE) {
-                                        OutlinedButton(onClick = { engine.assignBuildingRole(info.id, BuildingRole.NONE); hud = engine.snapshot() }, modifier = Modifier.height(48.dp)) {
-                                            Text("LIBERAR", style = MaterialTheme.typography.labelSmall, color = OutbreakCrimson)
-                                        }
-                                    }
-                                }
-                                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(BuildingRole.RADIO_TOWER, BuildingRole.SUPPLY_DEPOT, BuildingRole.SHELTER).forEach { role ->
-                                        val active = info.buildingRole == role
-                                        val count = engine.buildingRoles.buildings.count { it.role == role }
-                                        val cost = role.cost + count * 20
-                                        DockCard(
-                                            icon = roleIcon(role),
-                                            title = role.shortLabel,
-                                            subtitle = if (active) "ACTIVO" else "$$cost",
-                                            accent = when (role) {
-                                                BuildingRole.SUPPLY_DEPOT -> Color(0xFFF5C451)
-                                                BuildingRole.SHELTER -> Color(0xFF4CF2B5)
-                                                else -> AlliedCyan
-                                            },
-                                            selected = active,
-                                            enabled = active || hud.budget >= cost,
-                                            onClick = { engine.assignBuildingRole(info.id, role); hud = engine.snapshot() }
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                },
+                onSelectEquipment = { card ->
+                    if (activeAction == TacticalAction.DEPLOY_EQUIPMENT && selectedEquipment == card) {
+                        selectedEquipment = null
+                        activeAction = TacticalAction.NONE
                     } else {
-                        Surface(shape = RoundedCornerShape(8.dp), color = CommandSurface.copy(alpha = 0.94f), border = BorderStroke(1.dp, AlliedCyan.copy(alpha = 0.6f)), modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${info.title} · ${(info.hpRatio * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = AlliedCyan)
-                                    Text(info.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (info.sellRefund > 0) {
-                                    Button(onClick = { engine.sellSelected(); hud = engine.snapshot() }, shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = OutbreakCrimson.copy(alpha = 0.2f), contentColor = OutbreakCrimson), modifier = Modifier.height(48.dp)) {
-                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("+$${info.sellRefund}", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
+                        selectedEquipment = card
+                        activeAction = TacticalAction.DEPLOY_EQUIPMENT
                     }
-                }
-            }
-
-            if (hud.phase == BattlePhase.PLANNING && draftVertices.isEmpty()) {
-                Button(
-                    onClick = { engine.startOperation(); hud = engine.snapshot() },
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = OutbreakCrimson, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("start_outbreak_button")
-                ) {
-                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("LISTO · INICIAR ZONA 1", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                }
-            } else if (hud.phase == BattlePhase.INTERMISSION && draftVertices.isEmpty()) {
-                Button(
-                    onClick = { engine.startNextZoneNow(); hud = engine.snapshot() },
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = RadarEmerald, contentColor = RadarVoid),
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("start_next_zone_button")
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("LISTO · INICIAR ZONA ${hud.currentDistrict}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                }
-            }
-
-            // Dock principal 4 pestañas
-            Surface(shape = RoundedCornerShape(10.dp), color = CommandSurface.copy(alpha = 0.95f), border = BorderStroke(1.dp, TacticalOutline), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        DockTab.entries.forEach { tab ->
-                            val sel = activeTab == tab
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (sel) RadarEmerald.copy(alpha = 0.2f) else CommandSurfaceElevated,
-                                border = BorderStroke(1.dp, if (sel) RadarEmerald else TacticalOutline),
-                                modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(6.dp)).clickable {
-                                    activeTab = tab
-                                    draftVertices = emptyList()
-                                    selectedZoneTool = if (tab == DockTab.ZONE) ZoneTool.SAFE_ZONE_POLY else null
-                                    selectedTroopTool = null; selectedStructTool = null; selectedForceTool = null; forceTargetPos = null
-                                }.testTag("dock_tab_${tab.name.lowercase()}")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(tab.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (sel) RadarEmerald else MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
+                },
+                onSelectBattle = { card ->
+                    if (activeAction == TacticalAction.CAST_BATTLE && selectedBattle == card) {
+                        selectedBattle = null
+                        activeAction = TacticalAction.NONE
+                    } else {
+                        selectedBattle = card
+                        activeAction = TacticalAction.CAST_BATTLE
                     }
-
-                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        when (activeTab) {
-                            DockTab.ZONE -> {
-                                ZoneTool.entries.forEach { zt ->
-                                    DockCard(
-                                        icon = if (zt == ZoneTool.SAFE_ZONE_POLY) Icons.Default.Polyline else Icons.Default.MeetingRoom,
-                                        title = zt.shortLabel, subtitle = zt.costHint, accent = RadarEmerald,
-                                        selected = selectedZoneTool == zt, enabled = true,
-                                        onClick = { draftVertices = emptyList(); selectedZoneTool = if (selectedZoneTool == zt) null else zt }
-                                    )
-                                }
-                                Surface(shape = RoundedCornerShape(8.dp), color = CommandSurfaceElevated, border = BorderStroke(1.dp, TacticalOutline), modifier = Modifier.height(60.dp)) {
-                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.Center) {
-                                        Text("● Verde: Tierra   ● Morado: Agua", style = MaterialTheme.typography.labelSmall, color = Color(0xFFC04BFF))
-                                        Text("Puertas pasivas · civiles pasan libres", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                            DockTab.TROOPS -> {
-                                TroopType.entries.forEach { tr ->
-                                    val cd = hud.troopCooldowns[tr] ?: 0f
-                                    val ready = cd <= 0f && hud.budget >= tr.cost && (!tr.requiresActive || hud.phase == BattlePhase.ACTIVE)
-                                    DockCard(
-                                        icon = troopIcon(tr), title = tr.shortLabel,
-                                        subtitle = if (cd > 0f) "${cd.roundToInt()}s" else if (tr.rooftopOnly) "Azotea $${tr.cost}" else "$${tr.cost}",
-                                        accent = AlliedCyan, selected = selectedTroopTool == tr,
-                                        enabled = ready || selectedTroopTool == tr,
-                                        onClick = { selectedTroopTool = if (selectedTroopTool == tr) null else tr }
-                                    )
-                                }
-                            }
-                            DockTab.DEFENSE -> {
-                                StructureType.entries.forEach { st ->
-                                    DockCard(
-                                        icon = structIcon(st), title = st.shortLabel, subtitle = "$${st.cost}",
-                                        accent = when (st) {
-                                            StructureType.HOWITZER -> OrdnanceAmber
-                                            StructureType.MORTAR -> OutbreakCrimson
-                                            else -> RadarEmerald
-                                        },
-                                        selected = selectedStructTool == st, enabled = hud.budget >= st.cost || selectedStructTool == st,
-                                        onClick = { selectedStructTool = if (selectedStructTool == st) null else st }
-                                    )
-                                }
-                            }
-                            DockTab.FLEET -> {
-                                ForceType.entries.forEach { ftItem ->
-                                    val cd = hud.forceCooldowns[ftItem] ?: 0f
-                                    val waterOk = !ftItem.waterOnly || sector.hasWater
-                                    val ready = waterOk && cd <= 0f && hud.budget >= ftItem.cost && (!ftItem.requiresActive || hud.phase == BattlePhase.ACTIVE)
-                                    DockCard(
-                                        icon = forceIcon(ftItem), title = ftItem.shortLabel,
-                                        subtitle = when { !waterOk -> "Sin agua"; cd > 0f -> "${cd.roundToInt()}s"; else -> "$${ftItem.cost}" },
-                                        accent = when (ftItem) {
-                                            ForceType.CARPET_BOMB -> OrdnanceAmber
-                                            ForceType.AIRSTRIKE -> OutbreakCrimson
-                                            ForceType.EVAC_BUS -> Color(0xFFF5C451)
-                                            else -> AlliedCyan
-                                        },
-                                        selected = selectedForceTool == ftItem, enabled = ready || selectedForceTool == ftItem,
-                                        onClick = { selectedForceTool = if (selectedForceTool == ftItem) null else ftItem; forceTargetPos = null }
-                                    )
-                                }
-                            }
-                        }
+                },
+                onSelectPerimeterTool = { tool ->
+                    wallStartPt = null
+                    activeAction = if (activeAction == tool) TacticalAction.NONE else tool
+                },
+                onToggleViewMode = {
+                    viewMode = if (viewMode == ViewMode.CLASSES) ViewMode.HEIGHT else ViewMode.CLASSES
+                },
+                onToggleInputMode = {
+                    inputMode = if (inputMode == InputMode.CLICK) InputMode.PAINT else InputMode.CLICK
+                },
+                onStartWave = {
+                    engine.startFirstOrNextWave()
+                    audio.play(SfxEvent.ALARM_OUTBREAK)
+                    hud = engine.buildHudSnapshot()
+                },
+                onUndoDraftZone = {
+                    engine.undoLastDraftVertex()
+                    hud = engine.buildHudSnapshot()
+                },
+                onClearDraftZone = {
+                    engine.clearDraftZone()
+                    hud = engine.buildHudSnapshot()
+                },
+                onCommitDraftZone = {
+                    if (engine.commitDraftZone()) audio.play(SfxEvent.BUILD_CONFIRM)
+                    hud = engine.buildHudSnapshot()
+                },
+                onUndoCorridor = {
+                    if (engine.draftCorridorPoints.isNotEmpty()) {
+                        engine.draftCorridorPoints.removeAt(engine.draftCorridorPoints.lastIndex)
+                        hud = engine.buildHudSnapshot()
                     }
+                },
+                onClearCorridor = {
+                    engine.draftCorridorPoints.clear()
+                    hud = engine.buildHudSnapshot()
+                },
+                onCommitCorridor = {
+                    if (engine.addCorridorPath(engine.draftCorridorPoints.toList())) {
+                        engine.draftCorridorPoints.clear()
+                        audio.play(SfxEvent.BUILD_CONFIRM)
+                    }
+                    hud = engine.buildHudSnapshot()
+                },
+                onRefundAllPlanning = {
+                    engine.refundAllInPlanning()
+                    hud = engine.buildHudSnapshot()
                 }
-            }
+            )
         }
 
         if (hud.phase == BattlePhase.PAUSED) {
             BattlePauseOverlay(
                 sectorName = "${sector.name} (${mode.label} · ${difficulty.label})",
-                effectiveTier = activeTier, settings = settings,
-                onSelectTier = { tier -> activeTier = tier; engine.applyQualityTier(tier); hud = engine.snapshot() },
-                onResume = { engine.togglePause(); hud = engine.snapshot() },
-                onRestart = { outcomeSaved = false; draftVertices = emptyList(); selectedForceTool = null; forceTargetPos = null; engine.reset(); hud = engine.snapshot() },
+                effectiveTier = activeTier,
+                settings = settings,
+                onSelectTier = { tier ->
+                    activeTier = tier
+                    engine.setQualityTier(tier)
+                    hud = engine.buildHudSnapshot()
+                },
+                onResume = {
+                    engine.togglePause()
+                    hud = engine.buildHudSnapshot()
+                },
+                onRestart = {
+                    outcomeSaved = false
+                    wallStartPt = null
+                    engine.resetMatch()
+                    hud = engine.buildHudSnapshot()
+                },
                 onExit = onExit
             )
         }
@@ -715,70 +772,14 @@ fun BattleScreen(
         if ((hud.phase == BattlePhase.VICTORY || hud.phase == BattlePhase.DEFEAT) && outcome != null) {
             MissionOutcomeOverlay(
                 outcome = outcome,
-                onRetry = { outcomeSaved = false; draftVertices = emptyList(); selectedForceTool = null; forceTargetPos = null; engine.reset(); hud = engine.snapshot() },
+                onRetry = {
+                    outcomeSaved = false
+                    wallStartPt = null
+                    engine.resetMatch()
+                    hud = engine.buildHudSnapshot()
+                },
                 onExit = onExit
             )
-        }
-    }
-}
-
-private fun roleIcon(role: BuildingRole): ImageVector = when (role) {
-    BuildingRole.RADIO_TOWER -> Icons.Default.Radio
-    BuildingRole.SUPPLY_DEPOT -> Icons.Default.Inventory2
-    BuildingRole.SHELTER -> Icons.Default.Home
-    BuildingRole.NONE -> Icons.Default.Security
-}
-
-private fun troopIcon(type: TroopType): ImageVector = when (type) {
-    TroopType.SOLDIER -> Icons.Default.Person
-    TroopType.POLICE -> Icons.Default.LocalPolice
-    TroopType.ROOFTOP_SNIPER -> Icons.Default.GpsFixed
-    TroopType.PARATROOPERS -> Icons.Default.Paragliding
-}
-
-private fun structIcon(type: StructureType): ImageVector = when (type) {
-    StructureType.TURRET -> Icons.Default.TrackChanges
-    StructureType.MORTAR -> Icons.Default.AddCircleOutline
-    StructureType.HOWITZER -> Icons.Default.LocalFireDepartment
-    StructureType.BARRIER -> Icons.Default.Shield
-}
-
-private fun forceIcon(type: ForceType): ImageVector = when (type) {
-    ForceType.EVAC_BUS -> Icons.Default.DirectionsBus
-    ForceType.TANK -> Icons.Default.Security
-    ForceType.BATTLESHIP -> Icons.Default.DirectionsBoat
-    ForceType.GUNSHIP -> Icons.Default.FlightTakeoff
-    ForceType.AIRSTRIKE -> Icons.Default.AirplanemodeActive
-    ForceType.CARPET_BOMB -> Icons.Default.LocalFireDepartment
-}
-
-private fun compactNum(n: Int): String = when {
-    n >= 1_000_000 -> String.format("%.2fM", n / 1_000_000.0)
-    n >= 10_000 -> "${n / 1_000}k"
-    else -> n.toString()
-}
-
-@Composable
-private fun HudStat(label: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = color)
-    }
-}
-
-@Composable
-private fun DockCard(icon: ImageVector, title: String, subtitle: String, accent: Color, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val alpha = if (enabled) 1f else 0.4f
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) accent.copy(alpha = 0.2f) else CommandSurfaceElevated,
-        border = BorderStroke(if (selected) 1.6.dp else 1.dp, if (selected) accent else TacticalOutline),
-        modifier = Modifier.width(74.dp).height(60.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, onClick = onClick)
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(icon, contentDescription = title, tint = accent.copy(alpha = alpha), modifier = Modifier.size(18.dp))
-            Text(title, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha), maxLines = 1)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = accent.copy(alpha = alpha), maxLines = 1)
         }
     }
 }

@@ -2,353 +2,267 @@ package com.example
 
 import com.example.data.local.BundledSectors
 import com.example.data.local.ColombiaCampaign
+import com.example.data.model.BattleCard
 import com.example.data.model.BattlePhase
-import com.example.data.model.BuildingRole
 import com.example.data.model.DifficultyLevel
 import com.example.data.model.EffectiveQualityTier
-import com.example.data.model.ForceType
+import com.example.data.model.EquipmentCard
 import com.example.data.model.GameMode
-import com.example.data.model.StructureType
-import com.example.data.model.TroopType
+import com.example.data.model.LoadoutConfig
+import com.example.data.model.PerkCard
 import com.example.data.model.Vec2
 import com.example.game.engine.EntityPool
 import com.example.game.engine.SimulationEngine
+import com.example.game.engine.VehicleKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.hypot
 
 class SimulationEngineTest {
 
     @Test
-    fun qualityTiersRespectCivilianCaps() {
-        val sector = BundledSectors.all.last()
-        val low = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.LOW)
-        val high = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.HIGH)
+    fun civiliansStayPhysicallyVisibleInStreetsAndSafeZones_700to1400() {
+        val sector = BundledSectors.all.last() // Bogotá
+        val low = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, initialTier = EffectiveQualityTier.LOW)
+        val high = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, initialTier = EffectiveQualityTier.HIGH)
 
-        assertTrue(low.snapshot().civiliansTotal <= 280)
-        assertTrue(high.snapshot().civiliansTotal >= low.snapshot().civiliansTotal)
+        assertTrue("BAJO debe tener al menos 700 civiles (${low.civiliansInitialCount})", low.civiliansInitialCount >= 700)
+        assertTrue("BAJO tope 700 (${low.civiliansInitialCount})", low.civiliansInitialCount <= 700)
+        assertTrue("ALTO debe soportar hasta 1400 (${high.civiliansInitialCount})", high.civiliansInitialCount in 700..1400)
+
+        // Sembrar civiles dentro de la zona segura y verificar que NO desaparecen sino que cuentan como a salvo
+        val zone = low.safeZones.zones.first()
+        repeat(12) {
+            low.pool.spawn(EntityPool.STATE_CIVILIAN, zone.centerX + it * 2f, zone.centerY, 45f, maxAllowed = 2100)
+        }
+        val beforeAlive = low.countAliveCivilians()
+        low.startFirstOrNextWave()
+        repeat(40) { low.step(0.05f) }
+        val snap = low.buildHudSnapshot()
+        assertTrue("Los civiles dentro de la zona segura deben seguir visibles", snap.civiliansSafeInZone > 0)
+        assertTrue("Los civiles en zona no desaparecen silenciosamente", snap.civiliansAlive >= beforeAlive - 40)
     }
 
     @Test
-    fun polygonSafeZoneCapturesBuildingsAndUsesOnlyThreeFunctionalRoles() {
-        val roles = BuildingRole.entries.toSet()
-        assertEquals(
-            setOf(BuildingRole.NONE, BuildingRole.RADIO_TOWER, BuildingRole.SUPPLY_DEPOT, BuildingRole.SHELTER),
-            roles
+    fun safeZoneEnforcesCoverageCapMaxZonesAndRefundInPlanning() {
+        val sector = BundledSectors.all.first()
+        val baseEngine = SimulationEngine(
+            sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL,
+            loadout = LoadoutConfig(perks = emptyList())
+        )
+        val perkEngine = SimulationEngine(
+            sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL,
+            loadout = LoadoutConfig(perks = listOf(PerkCard.EXTRA_ZONES))
         )
 
-        val sector = BundledSectors.all.first() // Bucaramanga
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-        val startBudget = engine.budget
+        assertEquals(4, baseEngine.maxSafeZonesLimit)
+        assertEquals(0.29f, baseEngine.maxCoverageRatioLimit, 0.001f)
+        assertEquals(5, perkEngine.maxSafeZonesLimit)
+        assertEquals(0.37f, perkEngine.maxCoverageRatioLimit, 0.001f)
 
-        val center = sector.suggestedSafeCenter
-        val bldgsNear = engine.buildingRoles.buildings
-            .sortedBy { (it.centerX - center.x) * (it.centerX - center.x) + (it.centerY - center.y) * (it.centerY - center.y) }
-            .take(4)
-        val minX = bldgsNear.minOf { it.centerX } - 160f
-        val maxX = bldgsNear.maxOf { it.centerX } + 160f
-        val minY = bldgsNear.minOf { it.centerY } - 160f
-        val maxY = bldgsNear.maxOf { it.centerY } + 160f
+        // Polígono enorme (>29% del mapa) debe ser rechazado
+        baseEngine.addDraftVertex(200f, 200f)
+        baseEngine.addDraftVertex(3600f, 200f)
+        baseEngine.addDraftVertex(3600f, 3600f)
+        baseEngine.addDraftVertex(200f, 3600f)
+        assertFalse("Zona gigante >29% debe rechazarse", baseEngine.commitDraftZone())
+        baseEngine.clearDraftZone()
 
-        val vertices = listOf(
-            Vec2(minX.coerceAtLeast(40f), minY.coerceAtLeast(40f)),
-            Vec2(maxX.coerceAtMost(3560f), minY.coerceAtLeast(40f)),
-            Vec2(maxX.coerceAtMost(3560f), maxY.coerceAtMost(3560f)),
-            Vec2(minX.coerceAtLeast(40f), maxY.coerceAtMost(3560f))
-        )
-
-        assertTrue(engine.closePolygonSafeZone(vertices))
-        assertTrue(engine.budget < startBudget)
-        assertEquals(1, engine.safeZones.zones.size)
-        assertTrue(engine.safeZones.walls.isNotEmpty())
-        val capturedList = engine.buildingRoles.buildings.filter { it.isCaptured }
-        assertTrue(capturedList.isNotEmpty())
-
-        val first = capturedList[0]
-        assertTrue(engine.assignBuildingRole(first.id, BuildingRole.RADIO_TOWER))
-        assertEquals(BuildingRole.RADIO_TOWER, first.role)
-        assertEquals(1, engine.buildingRoles.activeRadioCount())
-
-        if (capturedList.size >= 2) {
-            assertTrue(engine.assignBuildingRole(capturedList[1].id, BuildingRole.SHELTER))
-            assertEquals(BuildingRole.SHELTER, capturedList[1].role)
-            assertEquals(1, engine.buildingRoles.activeShelterCount())
-        }
-        if (capturedList.size >= 3) {
-            assertTrue(engine.assignBuildingRole(capturedList[2].id, BuildingRole.SUPPLY_DEPOT))
-            assertEquals(BuildingRole.SUPPLY_DEPOT, capturedList[2].role)
-            assertEquals(1, engine.buildingRoles.activeSupplyCount())
-        }
-
-        val wallMid = engine.safeZones.walls.first()
-        val beforeGates = engine.snapshot().gatesTotalCount
-        assertTrue(engine.placeGate(wallMid.midX, wallMid.midY))
-        assertTrue(engine.snapshot().gatesTotalCount >= beforeGates)
-
-        // Colapso real al invadir la zona segura con zombis
-        val zone = engine.safeZones.zones.first()
-        repeat(20) {
-            engine.pool.spawn(EntityPool.STATE_ZOMBIE, zone.centerX, zone.centerY, 100f, maxAllowed = 2400)
-        }
-        repeat(40) {
-            engine.safeZones.stepZoneCollapse(0.4f, engine.pool)
-        }
-        assertTrue(zone.fallen)
-        engine.buildingRoles.syncZoneCaptures(engine.safeZones)
-        assertFalse(first.isCaptured)
-        assertEquals(BuildingRole.NONE, first.role)
+        // Trazar zona pequeña válida y luego probar reembolso completo en planificación
+        val startBudget = baseEngine.budget
+        val b = baseEngine.buildingRoles.buildings.first()
+        assertTrue(baseEngine.deployEquipment(EquipmentCard.GARRISON, b.centerX, b.centerY))
+        assertTrue(baseEngine.budget < startBudget)
+        assertTrue(baseEngine.refundAllInPlanning())
+        assertEquals(startBudget, baseEngine.budget)
+        assertFalse(b.isOccupied)
     }
 
     @Test
-    fun soldiersDeployDirectlyOnRooftopsAndVehiclesStayOnGround() {
+    fun buildingUnitsOccupyBuildingsScaleNV1to3AndTurretNeverResupplies() {
         val sector = BundledSectors.all.first()
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
+        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL)
 
-        val targetBldg = engine.buildingRoles.buildings.first()
-        val roofX = targetBldg.centerX
-        val roofY = targetBldg.centerY
-        val ground = engine.world.findNearestWalkable(roofX + 180f, roofY)
-
-        // En v5.0 los soldados pueden desplegarse directamente en azotea o suelo sin Cuartel
-        assertTrue(engine.deployTroop(TroopType.SOLDIER, roofX, roofY))
-        assertTrue(engine.deployTroop(TroopType.SOLDIER, ground.x, ground.y))
-
-        // Francotirador solo en azotea; Policía en ambas
-        assertFalse(engine.deployTroop(TroopType.ROOFTOP_SNIPER, ground.x, ground.y))
-        assertTrue(engine.deployTroop(TroopType.ROOFTOP_SNIPER, roofX + 3f, roofY + 3f))
-        assertTrue(engine.deployTroop(TroopType.POLICE, roofX - 3f, roofY - 3f))
-        assertTrue(engine.deployTroop(TroopType.POLICE, ground.x + 12f, ground.y))
-
-        // Defensas y tanques prohibidos sobre edificios
-        assertFalse(engine.placeStructure(StructureType.HOWITZER, roofX, roofY))
-        assertTrue(engine.placeStructure(StructureType.HOWITZER, ground.x, ground.y))
-        assertFalse(engine.deployForce(ForceType.TANK, roofX, roofY))
-        val tankSpot = engine.world.findNearestWalkable(ground.x + 55f, ground.y)
-        assertTrue(engine.deployForce(ForceType.TANK, tankSpot.x, tankSpot.y))
-    }
-
-    @Test
-    fun supplyDepotReloadsAmmoAndEmptyTroopsAndTanksSeekDepot() {
-        val sector = BundledSectors.all.first()
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-        val center = sector.suggestedSafeCenter
-
-        val bldgs = engine.buildingRoles.buildings
-            .sortedBy { (it.centerX - center.x) * (it.centerX - center.x) + (it.centerY - center.y) * (it.centerY - center.y) }
-            .take(3)
-        val minX = (bldgs.minOf { it.centerX } - 160f).coerceAtLeast(40f)
-        val maxX = (bldgs.maxOf { it.centerX } + 160f).coerceAtMost(3560f)
-        val minY = (bldgs.minOf { it.centerY } - 160f).coerceAtLeast(40f)
-        val maxY = (bldgs.maxOf { it.centerY } + 160f).coerceAtMost(3560f)
+        val sortedByArea = engine.buildingRoles.buildings.sortedBy { it.areaSqMeters }
+        val smallB = sortedByArea.first()
+        val bigB = sortedByArea.last()
         assertTrue(
-            engine.closePolygonSafeZone(
-                listOf(Vec2(minX, minY), Vec2(maxX, minY), Vec2(maxX, maxY), Vec2(minX, maxY))
-            )
+            "Guarnición debe costar entre $15 y $270 según tamaño (${smallB.garrisonCost()} vs ${bigB.garrisonCost()})",
+            smallB.garrisonCost() in 15..270 && bigB.garrisonCost() >= smallB.garrisonCost()
         )
-        val depot = engine.buildingRoles.buildings.first { it.isCaptured }
-        assertTrue(engine.assignBuildingRole(depot.id, BuildingRole.SUPPLY_DEPOT))
 
-        // Torreta dentro del rango de Suministros recarga automáticamente
-        val turretSpot = engine.world.findNearestWalkable(depot.centerX + 90f, depot.centerY)
-        assertTrue(engine.placeStructure(StructureType.TURRET, turretSpot.x, turretSpot.y))
-        val turret = engine.structures.first()
-        turret.ammo = 0f
+        // Guarnición NV1 -> NV2 (3x cargador) -> NV3
+        assertTrue(engine.deployEquipment(EquipmentCard.GARRISON, smallB.centerX, smallB.centerY))
+        val nv1Mag = smallB.maxAmmo
+        assertTrue(engine.upgradeBuilding(smallB.id))
+        assertEquals(2, smallB.upgradeLevel)
+        assertEquals(nv1Mag * 3f, smallB.maxAmmo, 0.5f)
+        assertTrue(engine.upgradeBuilding(smallB.id))
+        assertEquals(3, smallB.upgradeLevel)
 
-        // Soldado y tanque fuera de munición FUERA del rango (720m) deben desplazarse hacia el depósito
-        val farSpot = engine.world.findNearestWalkable(depot.centerX + 860f, depot.centerY)
-        assertTrue(engine.deployTroop(TroopType.SOLDIER, farSpot.x, farSpot.y))
-        var soldierIdx = -1
-        for (i in 0 until engine.pool.capacity) {
-            if (engine.pool.state[i] == EntityPool.STATE_SOLDIER) {
-                soldierIdx = i
-                engine.pool.ammo[i] = 0f
-                break
-            }
-        }
-        assertTrue(soldierIdx >= 0)
-        val tankSpot = engine.world.findNearestWalkable(depot.centerX + 900f, depot.centerY + 40f)
-        assertTrue(engine.deployForce(ForceType.TANK, tankSpot.x, tankSpot.y))
-        val tank = engine.vehiclesAir.vehicles.first()
-        tank.ammo = 0f
+        // Suministros cerca + Torreta + Mortero: Mortero sí recarga, Torreta NUNCA recarga
+        val nearBldgs = engine.buildingRoles.buildings
+            .filter { !it.isOccupied }
+            .sortedBy { hypot(it.centerX - smallB.centerX, it.centerY - smallB.centerY) }
+        val supplyB = nearBldgs[0]
+        val turretB = nearBldgs[1]
+        val mortarB = nearBldgs[2]
 
-        val startSoldierDist = kotlin.math.hypot(engine.pool.x[soldierIdx] - depot.centerX, engine.pool.y[soldierIdx] - depot.centerY)
-        val startTankDist = kotlin.math.hypot(tank.x - depot.centerX, tank.y - depot.centerY)
+        assertTrue(engine.deployEquipment(EquipmentCard.SUPPLY_DEPOT, supplyB.centerX, supplyB.centerY))
+        assertTrue(engine.deployEquipment(EquipmentCard.TURRET, turretB.centerX, turretB.centerY))
+        assertTrue(engine.deployEquipment(EquipmentCard.MORTAR, mortarB.centerX, mortarB.centerY))
 
-        assertTrue(engine.snapshot().outOfAmmoCount >= 2)
-        engine.startOperation()
-        repeat(50) { engine.step(0.05f) }
+        assertFalse("Torreta no debe poder reabastecerse", turretB.canResupply)
+        assertTrue("Mortero sí debe poder reabastecerse", mortarB.canResupply)
 
-        val endSoldierDist = kotlin.math.hypot(engine.pool.x[soldierIdx] - depot.centerX, engine.pool.y[soldierIdx] - depot.centerY)
-        val endTankDist = kotlin.math.hypot(tank.x - depot.centerX, tank.y - depot.centerY)
-
-        assertTrue("Torreta en rango debe recargar (${turret.ammo})", turret.ammo > 5f)
-        assertTrue("Soldado sin munición debe acercarse al depósito ($startSoldierDist -> $endSoldierDist)", endSoldierDist < startSoldierDist - 60f)
-        assertTrue("Tanque sin munición debe acercarse al depósito ($startTankDist -> $endTankDist)", endTankDist < startTankDist - 40f)
-    }
-
-    @Test
-    fun zombieBreachesRooftopDoorAndEliminatesDefender() {
-        val sector = BundledSectors.all.first()
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-
-        val bldg = engine.buildingRoles.buildings.first()
-        assertTrue(engine.deployTroop(TroopType.ROOFTOP_SNIPER, bldg.centerX, bldg.centerY))
-        assertEquals(1, engine.rooftopUnits.count { it.buildingId == bldg.id })
-
-        val spawnPt = engine.world.findNearestWalkable(bldg.centerX + 55f, bldg.centerY)
-        repeat(16) {
-            engine.pool.spawn(EntityPool.STATE_ZOMBIE_BRUTE, spawnPt.x, spawnPt.y, 490f, maxAllowed = 2400)
-        }
-        val initialDoorHp = bldg.doorHp
-        engine.startOperation()
+        turretB.ammo = 0f
+        mortarB.ammo = 0f
+        engine.startFirstOrNextWave()
         repeat(80) { engine.step(0.08f) }
 
-        assertTrue("Zombis deben dañar la puerta de la azotea ($initialDoorHp -> ${bldg.doorHp})", bldg.doorHp < initialDoorHp)
-        assertTrue("Puerta debe vulnerarse bajo asedio fuerte", bldg.doorBreached)
+        assertEquals("Torreta sin munición debe permanecer en 0 incluso junto a Suministros", 0f, turretB.ammo, 0.01f)
+        assertTrue("Mortero cerca de Suministros debe recuperar munición (${mortarB.ammo})", mortarB.ammo > 1f)
     }
 
     @Test
-    fun manualIntermissionWaitsUntilStartNextZoneNow() {
-        val sector = BundledSectors.all.first()
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-        engine.startOperation()
-        assertEquals(BattlePhase.ACTIVE, engine.phase)
-
-        // Limpiar oleada actual para disparar transición real a INTERMISSION
-        engine.horde.clearPendingForWaveCheck()
-        for (i in 0 until engine.pool.capacity) {
-            if (EntityPool.isZombie(engine.pool.state[i])) engine.pool.state[i] = EntityPool.STATE_EMPTY
-        }
-        engine.step(0.05f)
-        assertEquals("Al limpiar la oleada debe entrar en INTERMISSION manual", BattlePhase.INTERMISSION, engine.phase)
-
-        repeat(120) { engine.step(0.1f) }
-        assertEquals("INTERMISSION no debe avanzar por temporizador", BattlePhase.INTERMISSION, engine.phase)
-
-        engine.startNextZoneNow()
-        assertEquals(BattlePhase.ACTIVE, engine.phase)
-        assertEquals(2, engine.horde.currentWave)
-    }
-
-    @Test
-    fun civiliansRequireShelterAndRadioBeforeSheltering() {
-        val sector = BundledSectors.all.first()
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-        val center = sector.suggestedSafeCenter
-        val bldgs = engine.buildingRoles.buildings
-            .sortedBy { (it.centerX - center.x) * (it.centerX - center.x) + (it.centerY - center.y) * (it.centerY - center.y) }
-            .take(3)
-        val minX = (bldgs.minOf { it.centerX } - 160f).coerceAtLeast(40f)
-        val maxX = (bldgs.maxOf { it.centerX } + 160f).coerceAtMost(3560f)
-        val minY = (bldgs.minOf { it.centerY } - 160f).coerceAtLeast(40f)
-        val maxY = (bldgs.maxOf { it.centerY } + 160f).coerceAtMost(3560f)
-        assertTrue(engine.closePolygonSafeZone(listOf(Vec2(minX, minY), Vec2(maxX, minY), Vec2(maxX, maxY), Vec2(minX, maxY))))
-
-        // Sin Refugio ni Radio: ningún civil entra a refugio aunque se acerque
-        engine.startOperation()
-        repeat(60) { engine.step(0.05f) }
-        assertEquals("Sin Refugio asignado, nadie debe aparecer refugiado", 0, engine.snapshot().civiliansSheltered)
-
-        // Asignar Radio y Refugio habilita refugio real
-        val captured = engine.buildingRoles.buildings.filter { it.isCaptured }
-        assertTrue(engine.assignBuildingRole(captured[0].id, BuildingRole.RADIO_TOWER))
-        assertTrue(engine.assignBuildingRole(captured[1].id, BuildingRole.SHELTER))
-        val zone = engine.safeZones.zones.first()
-        repeat(10) {
-            engine.pool.spawn(EntityPool.STATE_CIVILIAN, zone.centerX, zone.centerY, 80f, maxAllowed = 2400)
-        }
-        repeat(40) { engine.step(0.05f) }
-        assertTrue("Con Refugio activo, los civiles dentro de la zona deben refugiarse", engine.snapshot().civiliansSheltered > 0)
-    }
-
-    @Test
-    fun demolishingRealBuildingOpensWalkableShortcut() {
-        val sector = BundledSectors.all.first()
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-
-        val bldg = engine.buildingRoles.buildings.first()
-        assertFalse(bldg.isDestroyed)
-        assertTrue(engine.deployTroop(TroopType.ROOFTOP_SNIPER, bldg.centerX, bldg.centerY))
-        assertTrue(engine.rooftopUnits.count { it.buildingId == bldg.id } >= 1)
-
-        val collapsed = engine.buildingRoles.damageBuildingsInRadius(bldg.centerX, bldg.centerY, 160f, 1200f)
-        assertTrue(collapsed.any { it.id == bldg.id })
-        assertTrue(bldg.isDestroyed)
-        engine.world.destroyBuildingArea(bldg.points)
-        engine.world.rebuildFlowFields(engine.safeZones.zones.map { Vec2(it.centerX, it.centerY) }.ifEmpty { listOf(sector.suggestedSafeCenter) })
-
-        assertTrue(engine.buildingRoles.destroyedCount() >= 1)
-        assertTrue(engine.world.canPlaceGround(bldg.centerX, bldg.centerY))
-    }
-
-    @Test
-    fun battleshipRequiresWaterAndAmphibiousNeverSpawnsInsideIntactBuilding() {
+    fun allSixteenEquipmentCardsAndHeightSniperWorkCleanly() {
         val riverSector = ColombiaCampaign.cities.first { it.hasWater } // Cúcuta
-        val drySector = riverSector.copy(waterBodies = emptyList())
+        val engine = SimulationEngine(riverSector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL)
 
-        val wetEngine = SimulationEngine(riverSector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
-        val dryEngine = SimulationEngine(drySector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL, EffectiveQualityTier.MEDIUM)
+        // Verificar bono de altura del Francotirador
+        val lowB = engine.buildingRoles.buildings.firstOrNull { it.heightLevel == 1 } ?: engine.buildingRoles.buildings[0]
+        val tallB = engine.buildingRoles.buildings.firstOrNull { it.heightLevel >= 2 && it.id != lowB.id } ?: engine.buildingRoles.buildings[1]
+        assertTrue(engine.deployEquipment(EquipmentCard.SNIPER, lowB.centerX, lowB.centerY))
+        assertTrue(engine.deployEquipment(EquipmentCard.SNIPER, tallB.centerX, tallB.centerY))
+        if (tallB.heightLevel > lowB.heightLevel) {
+            assertTrue("Edificio más alto debe dar más alcance al Francotirador", tallB.effectiveRange() > lowB.effectiveRange())
+        }
+
+        // Probar el resto de tarjetas de edificio (FIRE_MORTAR, FLAMETHROWER, MLRS, RAILGUN, RADIO_TOWER)
+        val freeB = engine.buildingRoles.buildings.filter { !it.isOccupied }
+        val buildingCards = listOf(
+            EquipmentCard.FIRE_MORTAR, EquipmentCard.FLAMETHROWER,
+            EquipmentCard.MLRS, EquipmentCard.RAILGUN, EquipmentCard.RADIO_TOWER
+        )
+        buildingCards.forEachIndexed { idx, card ->
+            val b = freeB[idx]
+            assertTrue("Debe desplegar ${card.title}", engine.deployEquipment(card, b.centerX, b.centerY))
+        }
+
+        // Probar cartas de calle y agua (MINEFIELD, CHEM_MINE, BARRIER, HOWITZER, TANK, BATTLESHIP)
+        val street = engine.world.findNearestWalkable(2400f, 2400f)
+        assertTrue(engine.deployEquipment(EquipmentCard.MINEFIELD, street.x, street.y))
+        assertTrue(engine.deployEquipment(EquipmentCard.CHEM_MINE, street.x + 65f, street.y))
+        assertTrue(engine.deployEquipment(EquipmentCard.BARRIER, street.x - 65f, street.y))
+        assertTrue(engine.deployEquipment(EquipmentCard.HOWITZER, street.x, street.y + 65f))
+        assertTrue(engine.deployEquipment(EquipmentCard.TANK, street.x, street.y - 65f))
 
         val riverPt = riverSector.waterBodies.first().points.first()
-        assertTrue(wetEngine.deployForce(ForceType.BATTLESHIP, riverPt.x, riverPt.y))
-        assertEquals(1, wetEngine.vehiclesAir.vehicles.size)
-        assertFalse(dryEngine.deployForce(ForceType.BATTLESHIP, riverPt.x, riverPt.y))
-        assertEquals(0, dryEngine.vehiclesAir.vehicles.size)
+        assertTrue(engine.deployEquipment(EquipmentCard.BATTLESHIP, riverPt.x, riverPt.y))
+        assertTrue(engine.vehicles.vehicles.any { it.kind == VehicleKind.TANK })
+        assertTrue(engine.vehicles.vehicles.any { it.kind == VehicleKind.BATTLESHIP })
 
-        wetEngine.world.rebuildFlowFields(listOf(riverSector.suggestedSafeCenter))
-        val ampDir = wetEngine.world.sampleAmphibiousFlowDir(riverPt.x, riverPt.y)
-        assertNotNull(ampDir)
-        wetEngine.startOperation()
-        repeat(80) { wetEngine.step(0.05f) }
-
-        var amphInsideBldg = 0
-        for (i in 0 until wetEngine.pool.capacity) {
-            if (wetEngine.pool.state[i] == EntityPool.STATE_ZOMBIE_AMPHIBIOUS) {
-                val ax = wetEngine.pool.x[i]
-                val ay = wetEngine.pool.y[i]
-                if (wetEngine.world.isBuilding(ax, ay)) amphInsideBldg++
-            }
+        // Sembrar zombis alrededor para que Railgun, Flamer, Mina Química y Obús disparen
+        repeat(16) {
+            engine.pool.spawn(EntityPool.STATE_ZOMBIE_BRUTE, street.x + 65f, street.y + 10f, 220f, maxAllowed = 2500)
         }
-        assertEquals("Ningún zombi morado debe aparecer dentro de edificios intactos", 0, amphInsideBldg)
+        engine.startFirstOrNextWave()
+        repeat(60) { engine.step(0.06f) }
+        assertTrue("La mina química o fuego debe dejar efectos activos o causar bajas", engine.zombiesKilledTotal > 0 || engine.hazards.gasClouds.isNotEmpty())
     }
 
     @Test
-    fun speedCycleMassiveWaveAndCarpetBombOperateCleanly() {
-        val sector = ColombiaCampaign.cities[2] // Barranquilla (~1.27M → ~127.6k zombis)
-        val engine = SimulationEngine(sector, GameMode.CAMPAIGN, DifficultyLevel.HARD, EffectiveQualityTier.HIGH)
-
-        assertEquals(1, engine.speedMultiplier)
-        engine.cycleSpeed()
-        assertEquals(2, engine.speedMultiplier)
-        engine.cycleSpeed()
-        assertEquals(3, engine.speedMultiplier)
-        engine.cycleSpeed()
-        assertEquals(1, engine.speedMultiplier)
-
-        val rPts = sector.roads.first().points
-        val roadPt = engine.world.findNearestWalkable((rPts.first().x + rPts.last().x) * 0.5f, (rPts.first().y + rPts.last().y) * 0.5f)
-        assertNotNull(engine.world.sampleFlowDir(roadPt.x, roadPt.y))
-        assertEquals(
-            kotlin.math.round(sector.simulatedHordeTotal * DifficultyLevel.HARD.zombieScale).toInt(),
-            engine.snapshot().hordeTargetTotal
+    fun allBattleCardsAc130SafetyB52DemolitionCureAndSafetyBusWork() {
+        val riverSector = ColombiaCampaign.cities.first { it.hasWater }
+        val engine = SimulationEngine(
+            riverSector, GameMode.CAMPAIGN, DifficultyLevel.NORMAL,
+            loadout = LoadoutConfig(perks = listOf(PerkCard.WEAK_BRIDGES, PerkCard.QUICK_DEPLOY, PerkCard.HOTTER_FIRE))
         )
 
-        engine.startOperation()
-        assertEquals(BattlePhase.ACTIVE, engine.phase)
-        assertTrue(engine.deployTroop(TroopType.PARATROOPERS, 1800f, 1800f))
-        assertTrue(engine.deployForce(ForceType.CARPET_BOMB, 1650f, 1800f))
+        // Ventaja Puentes Débiles: puentes inician al 28% HP
+        val bridge = engine.world.bridges.first()
+        assertTrue("Puentes débiles deben iniciar cerca del 28% (${bridge.hp}/${bridge.maxHp})", bridge.hp <= bridge.maxHp * 0.30f)
 
-        engine.applyQualityTier(EffectiveQualityTier.LOW)
-        repeat(150) {
-            engine.step(0.04f)
+        // Construir zona y edificios cerca para probar que AC-130 NO daña muros/edificios/civiles aliados
+        val zone = engine.safeZones.zones.first()
+        val wallBefore = engine.safeZones.walls.first().hp
+        val allyBldg = engine.buildingRoles.buildings.minBy { hypot(it.centerX - zone.centerX, it.centerY - zone.centerY) }
+        val allyHpBefore = allyBldg.hp
+
+        // Damos PH suficientes lanzando oleadas intermedias o probando varias habilidades secuencialmente
+        engine.startFirstOrNextWave()
+        repeat(15) {
+            engine.pool.spawn(EntityPool.STATE_ZOMBIE, zone.centerX + 20f, zone.centerY, 120f, maxAllowed = 2500)
         }
-        val snap = engine.snapshot()
-        assertEquals(EffectiveQualityTier.LOW, engine.profile.tier)
-        assertTrue(snap.elapsedSeconds >= 5)
-        assertTrue(snap.zombiesTotalWave >= 300)
-        assertTrue(snap.hordeTargetTotal > 100_000)
-        assertTrue(snap.civiliansAlive + snap.civiliansSheltered + snap.civiliansEvacuated + snap.civiliansInBuses + snap.civiliansInfected + snap.civiliansCollateral > 0)
+
+        assertTrue(engine.castBattleAbility(BattleCard.AC130_GUNSHIP, zone.centerX, zone.centerY, 1f, 0f))
+        repeat(120) { engine.step(0.06f) }
+
+        assertEquals("AC-130 no debe dañar muros aliados", wallBefore, engine.safeZones.walls.first().hp, 0.5f)
+        assertEquals("AC-130 no debe dañar edificios aliados", allyHpBefore, allyBldg.hp, 0.5f)
+
+        // Demolición controlada sobre puente lo destruye
+        assertFalse(bridge.destroyed)
+        // Avanzar a ola 2 para ganar +2 PH
+        engine.forceClearWaveForTest()
+        assertEquals(BattlePhase.INTERMISSION, engine.phase)
+        engine.startFirstOrNextWave()
+        assertTrue(engine.castBattleAbility(BattleCard.CONTROLLED_DEMO, bridge.x, bridge.y))
+        repeat(25) { engine.step(0.05f) }
+        assertTrue("Demolición controlada debe destruir el puente", bridge.destroyed)
+
+        // Avanzar a ola 3 para ganar +2 PH y probar La Cura + Autobús Seguro + B-52
+        engine.forceClearWaveForTest()
+        engine.startFirstOrNextWave()
+        val cureCenter = engine.world.findNearestWalkable(2600f, 2600f)
+        repeat(20) {
+            engine.pool.spawn(EntityPool.STATE_ZOMBIE, cureCenter.x + it * 2f, cureCenter.y, 120f, maxAllowed = 2500)
+        }
+        val civBeforeCure = engine.countAliveCivilians()
+        assertTrue(engine.castBattleAbility(BattleCard.THE_CURE, cureCenter.x, cureCenter.y))
+        repeat(35) { engine.step(0.05f) }
+        assertTrue("La Cura debe revertir zombis en civiles vivos", engine.countAliveCivilians() > civBeforeCure)
+
+        // Autobús Seguro y Paracaidistas
+        engine.forceClearWaveForTest()
+        engine.startFirstOrNextWave()
+        assertTrue(engine.castBattleAbility(BattleCard.SAFETY_BUS, cureCenter.x, cureCenter.y))
+        assertTrue(engine.castBattleAbility(BattleCard.PARATROOPERS, cureCenter.x + 80f, cureCenter.y))
+        repeat(90) { engine.step(0.06f) }
+        assertTrue(engine.vehicles.vehicles.any { it.kind == VehicleKind.SAFETY_BUS })
+
+        // B-52 sobre edificio sí demuele edificios
+        engine.forceClearWaveForTest()
+        if (engine.phase == BattlePhase.VICTORY) return
+        val demoB = engine.buildingRoles.buildings.last { !it.isDestroyed }
+        // En supervivencia o si quedan olas, B-52 también funciona; probemos en una partida fresca dedicada para B-52 y otras cartas
+        val b52Engine = SimulationEngine(riverSector, GameMode.SURVIVAL, DifficultyLevel.NORMAL)
+        b52Engine.startFirstOrNextWave()
+        assertTrue(b52Engine.castBattleAbility(BattleCard.AIRSTRIKE_B52, demoB.centerX, demoB.centerY, 1f, 0f))
+        assertTrue(b52Engine.castBattleAbility(BattleCard.GAS_BOMB, demoB.centerX + 120f, demoB.centerY))
+        b52Engine.step(0.05f)
+        assertTrue("Deben haber llamadas pendientes", b52Engine.hazards.pendingCalls.isNotEmpty())
+        repeat(160) { b52Engine.step(0.05f) }
+        assertTrue("B-52 debe derribar edificios bajo su línea", b52Engine.buildingRoles.destroyedCount() >= 1)
+        assertTrue("Bomba de Gas debe dejar nube tóxica", b52Engine.hazards.gasClouds.isNotEmpty())
+
+        // Probar el resto de tarjetas de batalla en partidas de supervivencia
+        val extraEngine = SimulationEngine(riverSector, GameMode.SURVIVAL, DifficultyLevel.NORMAL)
+        extraEngine.startFirstOrNextWave()
+        assertTrue(extraEngine.castBattleAbility(BattleCard.HELI_HUNTER, 2400f, 2400f))
+        assertTrue(extraEngine.castBattleAbility(BattleCard.APC_ARMORED, streetOrCenter(extraEngine).x, streetOrCenter(extraEngine).y))
+        assertTrue(extraEngine.castBattleAbility(BattleCard.RALLY, zone.centerX, zone.centerY))
+        assertTrue(extraEngine.castBattleAbility(BattleCard.CALL_TO_ARMS, zone.centerX, zone.centerY))
+        assertTrue(extraEngine.castBattleAbility(BattleCard.NAPALM_STRIKE, 2400f, 2400f, 1f, 0f))
+        assertTrue(extraEngine.castBattleAbility(BattleCard.SEARCH_DESTROY, zone.centerX, zone.centerY))
+        repeat(90) { extraEngine.step(0.05f) }
+        assertTrue(extraEngine.vehicles.helicopters.any { it.active } || extraEngine.hazards.firePools.isNotEmpty())
+        assertNotNull(extraEngine.buildHudSnapshot())
     }
+
+    private fun streetOrCenter(engine: SimulationEngine): Vec2 =
+        engine.world.findNearestWalkable(engine.sector.suggestedSafeCenter.x, engine.sector.suggestedSafeCenter.y)
 }

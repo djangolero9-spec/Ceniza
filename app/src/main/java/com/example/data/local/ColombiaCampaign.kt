@@ -37,7 +37,7 @@ data class ColombiaCityNode(
  * Bucaramanga (Santander) → Cúcuta → Barranquilla → Cali → Medellín → Bogotá (Capital).
  */
 object ColombiaCampaign {
-    private const val W = 3600f
+    private const val W = 4800f
 
     val nodes: List<ColombiaCityNode> = listOf(
         ColombiaCityNode(
@@ -52,7 +52,8 @@ object ColombiaCampaign {
             mapY = 0.34f,
             hasMajorWater = false,
             difficulty = 1,
-            sectorNames = Triple("Parque García Rovira", "Cabecera del Llano", "Aeropuerto Palonegro")
+            sectorNames = Triple("Parque García Rovira", "Cabecera del Llano", "Aeropuerto Palonegro"),
+            radiusMeters = 1850
         ),
         ColombiaCityNode(
             orderIndex = 2,
@@ -66,7 +67,8 @@ object ColombiaCampaign {
             mapY = 0.25f,
             hasMajorWater = true, // Río Pamplonita
             difficulty = 2,
-            sectorNames = Triple("Parque Santander", "Malecón Río Pamplonita", "Aeropuerto Camilo Daza")
+            sectorNames = Triple("Parque Santander", "Malecón Río Pamplonita", "Aeropuerto Camilo Daza"),
+            radiusMeters = 1850
         ),
         ColombiaCityNode(
             orderIndex = 3,
@@ -80,7 +82,8 @@ object ColombiaCampaign {
             mapY = 0.13f,
             hasMajorWater = true, // Río Magdalena
             difficulty = 3,
-            sectorNames = Triple("Paseo Bolívar", "Malecón Río Magdalena", "Aeropuerto E. Cortissoz")
+            sectorNames = Triple("Paseo Bolívar", "Malecón Río Magdalena", "Aeropuerto E. Cortissoz"),
+            radiusMeters = 1900
         ),
         ColombiaCityNode(
             orderIndex = 4,
@@ -94,7 +97,8 @@ object ColombiaCampaign {
             mapY = 0.55f,
             hasMajorWater = true, // Río Cali / Cauca
             difficulty = 3,
-            sectorNames = Triple("Plaza de Cayzedo", "Bulevar del Río Cali", "Terminal de Cali")
+            sectorNames = Triple("Plaza de Cayzedo", "Bulevar del Río Cali", "Terminal de Cali"),
+            radiusMeters = 1950
         ),
         ColombiaCityNode(
             orderIndex = 5,
@@ -108,7 +112,8 @@ object ColombiaCampaign {
             mapY = 0.37f,
             hasMajorWater = true, // Río Medellín
             difficulty = 4,
-            sectorNames = Triple("La Alpujarra", "Eje Río Medellín", "Aeropuerto Olaya Herrera")
+            sectorNames = Triple("La Alpujarra", "Eje Río Medellín", "Aeropuerto Olaya Herrera"),
+            radiusMeters = 2000
         ),
         ColombiaCityNode(
             orderIndex = 6,
@@ -123,7 +128,7 @@ object ColombiaCampaign {
             hasMajorWater = true, // Humedales / Canal Fucha-Arzobispo
             difficulty = 5,
             sectorNames = Triple("Capitolio Nacional", "La Esmeralda", "Aeropuerto El Dorado"),
-            radiusMeters = 1500
+            radiusMeters = 2150
         )
     )
 
@@ -132,9 +137,8 @@ object ColombiaCampaign {
     }
 
     /**
-     * Genera la base offline estructurada a la geografía real de cada ciudad colombiana
-     * (avenidas, río navegable si aplica, plaza central y pista de aeropuerto), mientras
-     * que al pulsar "Cargar Mapa Real OSM" se reemplaza/actualiza con calles reales de OpenStreetMap.
+     * Mapa offline 4800×4800m específico de cada ciudad colombiana con alta densidad de manzanas reales.
+     * Al entrar con conexión se actualiza con vías y edificios reales de OpenStreetMap.
      */
     private fun buildCitySector(node: ColombiaCityNode): SectorData {
         val rng = Random(node.id.hashCode().toLong() * 31L + 77L)
@@ -145,120 +149,109 @@ object ColombiaCampaign {
         val safeCenter: Vec2
         when (node.id) {
             "col_bucaramanga" -> {
-                // Meseta de Bucaramanga: avenidas inclinadas, Carrera 27/33 y Parque García Rovira al occidente
-                val cxs = listOf(420f, 920f, 1460f, 2020f, 2560f, 3080f)
-                val cys = listOf(480f, 1020f, 1580f, 2140f, 2700f, 3200f)
-                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x - 140f, 0f), Vec2(x + 120f, W)), if (i == 2 || i == 4) 50f else 32f, i == 2 || i == 4)) }
-                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y + 80f), Vec2(W, y - 90f)), if (i == 1 || i == 3) 46f else 30f, i == 1 || i == 3)) }
-                roads.add(RoadSegment(listOf(Vec2(320f, 3300f), Vec2(1680f, 1780f), Vec2(3320f, 460f)), 58f, true))
-                safeCenter = Vec2(1380f, 1840f)
-                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.65f, style = 0)
+                val cxs = listOf(420f, 960f, 1500f, 2060f, 2620f, 3180f, 3740f, 4300f)
+                val cys = listOf(440f, 980f, 1540f, 2100f, 2660f, 3220f, 3780f, 4320f)
+                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x - 160f, 0f), Vec2(x + 150f, W)), if (i == 2 || i == 5) 54f else 34f, i == 2 || i == 5)) }
+                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y + 100f), Vec2(W, y - 110f)), if (i == 2 || i == 4) 50f else 32f, i == 2 || i == 4)) }
+                roads.add(RoadSegment(listOf(Vec2(400f, 4420f), Vec2(2280f, 2360f), Vec2(4420f, 520f)), 62f, true))
+                safeCenter = Vec2(1820f, 2420f)
+                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.78f, style = 0)
             }
             "col_cucuta" -> {
-                // Cúcuta: retícula fronteriza compacta al oeste + Río Pamplonita al este con 4 puentes
                 waters.add(
                     WaterBody(
-                        points = listOf(Vec2(2460f, 0f), Vec2(2360f, 960f), Vec2(2520f, 1960f), Vec2(2400f, 2860f), Vec2(2480f, W)),
-                        isPolygon = false, width = 160f
-                    )
-                )
-                val cxs = listOf(380f, 840f, 1300f, 1760f, 2180f, 2940f, 3320f)
-                val cys = listOf(420f, 940f, 1460f, 1980f, 2500f, 3020f)
-                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), if (i == 2 || i == 4) 48f else 32f, i == 2 || i == 4)) }
-                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i % 2 == 1) 50f else 34f, i % 2 == 1)) }
-                roads.add(RoadSegment(listOf(Vec2(420f, 520f), Vec2(1380f, 520f)), 76f, true)) // Camilo Daza
-                safeCenter = Vec2(1530f, 1720f)
-                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.72f, style = 1, waterGuardX = 2320f..2620f)
-            }
-            "col_barranquilla" -> {
-                // Barranquilla: estuario del Río Magdalena al este + avenidas radiales desde Paseo Bolívar
-                waters.add(
-                    WaterBody(
-                        points = listOf(Vec2(2920f, 0f), Vec2(W, 0f), Vec2(W, W), Vec2(2720f, W), Vec2(2800f, 2320f), Vec2(3020f, 1180f)),
-                        isPolygon = true
-                    )
-                )
-                safeCenter = Vec2(1620f, 1860f)
-                // Anillos y avenidas radiales características del puerto caribeño
-                val rads = listOf(0f, 38f, 76f, 118f, 158f, 196f, 235f, 275f, 316f)
-                for (deg in rads) {
-                    val a = deg * (PI.toFloat() / 180f)
-                    roads.add(RoadSegment(listOf(safeCenter, Vec2((safeCenter.x + cos(a) * 1950f).coerceIn(0f, W), (safeCenter.y + sin(a) * 1950f).coerceIn(0f, W))), 42f, deg == 0f || deg == 118f || deg == 235f))
-                }
-                for (ring in listOf(580f, 1080f, 1560f)) {
-                    val pts = (0..18).map { k ->
-                        val a = k * (2f * PI.toFloat() / 18f)
-                        Vec2((safeCenter.x + cos(a) * ring).coerceIn(0f, 2740f), (safeCenter.y + sin(a) * ring).coerceIn(0f, W))
-                    }
-                    roads.add(RoadSegment(pts, if (ring == 1080f) 52f else 36f, ring == 1080f))
-                }
-                val cxs = listOf(320f, 820f, 1320f, 1820f, 2320f, 2660f)
-                val cys = listOf(360f, 860f, 1380f, 1900f, 2420f, 2940f)
-                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.62f, style = 2, maxAllowedX = 2660f)
-            }
-            "col_cali" -> {
-                // Cali: Río Cali/Cauca atravesando de oeste a este + manzanas alargadas y Autopista Sur
-                waters.add(
-                    WaterBody(
-                        points = listOf(Vec2(0f, 2120f), Vec2(920f, 2060f), Vec2(1800f, 1920f), Vec2(2680f, 2080f), Vec2(W, 1960f)),
+                        points = listOf(Vec2(3280f, 0f), Vec2(3140f, 1280f), Vec2(3360f, 2600f), Vec2(3180f, 3820f), Vec2(3300f, W)),
                         isPolygon = false, width = 185f
                     )
                 )
-                val cxs = listOf(360f, 960f, 1560f, 2160f, 2760f, 3280f)
-                val cys = listOf(340f, 760f, 1180f, 1600f, 2360f, 2820f, 3260f)
-                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), if (i == 1 || i == 3) 48f else 34f, i == 1 || i == 3)) }
-                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i == 2 || i == 4) 52f else 32f, i == 2 || i == 4)) }
-                roads.add(RoadSegment(listOf(Vec2(120f, 2900f), Vec2(1800f, 1560f), Vec2(3480f, 440f)), 58f, true))
-                safeCenter = Vec2(1860f, 1390f)
-                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.70f, style = 1, waterGuardY = 1820f..2240f)
+                val cxs = listOf(400f, 920f, 1440f, 1960f, 2480f, 2960f, 3760f, 4320f)
+                val cys = listOf(440f, 1020f, 1600f, 2180f, 2760f, 3340f, 3920f, 4420f)
+                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), if (i == 2 || i == 4) 52f else 34f, i == 2 || i == 4)) }
+                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i % 2 == 1) 52f else 34f, i % 2 == 1)) }
+                roads.add(RoadSegment(listOf(Vec2(520f, 680f), Vec2(1840f, 680f)), 80f, true))
+                safeCenter = Vec2(1980f, 2240f)
+                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.80f, style = 1, waterGuardX = 3060f..3520f)
+            }
+            "col_barranquilla" -> {
+                waters.add(
+                    WaterBody(
+                        points = listOf(Vec2(3900f, 0f), Vec2(W, 0f), Vec2(W, W), Vec2(3640f, W), Vec2(3740f, 3080f), Vec2(4020f, 1560f)),
+                        isPolygon = true
+                    )
+                )
+                safeCenter = Vec2(2160f, 2460f)
+                val rads = listOf(0f, 38f, 76f, 118f, 158f, 196f, 235f, 275f, 316f)
+                for (deg in rads) {
+                    val a = deg * (PI.toFloat() / 180f)
+                    roads.add(RoadSegment(listOf(safeCenter, Vec2((safeCenter.x + cos(a) * 2650f).coerceIn(0f, W), (safeCenter.y + sin(a) * 2650f).coerceIn(0f, W))), 44f, deg == 0f || deg == 118f || deg == 235f))
+                }
+                for (ring in listOf(720f, 1380f, 2040f)) {
+                    val pts = (0..20).map { k ->
+                        val a = k * (2f * PI.toFloat() / 20f)
+                        Vec2((safeCenter.x + cos(a) * ring).coerceIn(0f, 3620f), (safeCenter.y + sin(a) * ring).coerceIn(0f, W))
+                    }
+                    roads.add(RoadSegment(pts, if (ring == 1380f) 56f else 38f, ring == 1380f))
+                }
+                val cxs = listOf(380f, 960f, 1540f, 2120f, 2700f, 3260f, 3580f)
+                val cys = listOf(420f, 1020f, 1620f, 2220f, 2820f, 3420f, 4020f)
+                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.76f, style = 2, maxAllowedX = 3560f)
+            }
+            "col_cali" -> {
+                waters.add(
+                    WaterBody(
+                        points = listOf(Vec2(0f, 2820f), Vec2(1220f, 2740f), Vec2(2400f, 2560f), Vec2(3580f, 2760f), Vec2(W, 2600f)),
+                        isPolygon = false, width = 210f
+                    )
+                )
+                val cxs = listOf(420f, 1040f, 1660f, 2280f, 2900f, 3520f, 4160f)
+                val cys = listOf(420f, 960f, 1500f, 2040f, 3080f, 3660f, 4240f)
+                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), if (i == 1 || i == 3 || i == 5) 52f else 34f, i == 1 || i == 3 || i == 5)) }
+                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i == 2 || i == 4) 56f else 34f, i == 2 || i == 4)) }
+                roads.add(RoadSegment(listOf(Vec2(180f, 3920f), Vec2(2400f, 2100f), Vec2(4620f, 600f)), 62f, true))
+                safeCenter = Vec2(2440f, 1840f)
+                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.80f, style = 1, waterGuardY = 2420f..2980f)
             }
             "col_medellin" -> {
-                // Medellín: Valle de Aburrá con Río Medellín como eje central norte-sur y laderas diagonales
                 waters.add(
                     WaterBody(
-                        points = listOf(Vec2(1740f, 0f), Vec2(1690f, 900f), Vec2(1780f, 1800f), Vec2(1710f, 2700f), Vec2(1760f, W)),
-                        isPolygon = false, width = 195f
+                        points = listOf(Vec2(2320f, 0f), Vec2(2260f, 1200f), Vec2(2380f, 2400f), Vec2(2280f, 3600f), Vec2(2340f, W)),
+                        isPolygon = false, width = 220f
                     )
                 )
-                // Autopista Regional a ambos lados del río
-                roads.add(RoadSegment(listOf(Vec2(1520f, 0f), Vec2(1560f, W)), 58f, true))
-                roads.add(RoadSegment(listOf(Vec2(1960f, 0f), Vec2(1940f, W)), 58f, true))
-                val cxs = listOf(280f, 700f, 1120f, 1540f, 1960f, 2380f, 2820f, 3240f)
-                val cys = listOf(380f, 880f, 1380f, 1880f, 2380f, 2880f, 3320f)
-                cxs.forEach { x -> if (x != 1540f && x != 1960f) roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), 32f, false)) }
-                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i == 2 || i == 4) 50f else 34f, i == 2 || i == 4)) }
-                roads.add(RoadSegment(listOf(Vec2(0f, 620f), Vec2(1540f, 1880f), Vec2(0f, 3140f)), 46f, true))
-                roads.add(RoadSegment(listOf(Vec2(W, 620f), Vec2(1960f, 1880f), Vec2(W, 3140f)), 46f, true))
-                safeCenter = Vec2(2170f, 1630f) // La Alpujarra / lado oriental
-                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.78f, style = 0, waterGuardX = 1580f..1910f)
+                roads.add(RoadSegment(listOf(Vec2(2040f, 0f), Vec2(2080f, W)), 62f, true))
+                roads.add(RoadSegment(listOf(Vec2(2620f, 0f), Vec2(2590f, W)), 62f, true))
+                val cxs = listOf(360f, 900f, 1440f, 2040f, 2620f, 3180f, 3740f, 4300f)
+                val cys = listOf(440f, 1020f, 1600f, 2180f, 2760f, 3340f, 3920f, 4420f)
+                cxs.forEach { x -> if (x != 2040f && x != 2620f) roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), 34f, false)) }
+                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i == 2 || i == 4) 54f else 34f, i == 2 || i == 4)) }
+                roads.add(RoadSegment(listOf(Vec2(0f, 820f), Vec2(2040f, 2480f), Vec2(0f, 4180f)), 48f, true))
+                roads.add(RoadSegment(listOf(Vec2(W, 820f), Vec2(2620f, 2480f), Vec2(W, 4180f)), 48f, true))
+                safeCenter = Vec2(2900f, 2180f)
+                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.84f, style = 0, waterGuardX = 2120f..2540f)
             }
             else -> {
-                // Bogotá, D.C.: gran metrópoli — Carreras 7ª/10ª/14ª/30ª/68ª, Calle 26 El Dorado y Parque Simón Bolívar despejado
                 waters.add(
                     WaterBody(
-                        points = listOf(Vec2(0f, 2720f), Vec2(1100f, 2600f), Vec2(2040f, 2760f), Vec2(2880f, 2560f), Vec2(W, 2660f)),
-                        isPolygon = false, width = 125f
+                        points = listOf(Vec2(0f, 3620f), Vec2(1460f, 3460f), Vec2(2720f, 3680f), Vec2(3840f, 3420f), Vec2(W, 3540f)),
+                        isPolygon = false, width = 150f
                     )
                 )
-                val cxs = listOf(220f, 600f, 980f, 1360f, 1740f, 2120f, 2500f, 2880f, 3260f)
-                val cys = listOf(260f, 640f, 1020f, 1400f, 1780f, 2160f, 2540f, 3040f, 3400f)
-                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), if (i == 1 || i == 4 || i == 7) 52f else 30f, i == 1 || i == 4 || i == 7)) }
-                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i == 3 || i == 5) 56f else 30f, i == 3 || i == 5)) }
-                // Avenida El Dorado (Calle 26) hacia el Aeropuerto El Dorado
-                roads.add(RoadSegment(listOf(Vec2(80f, 1400f), Vec2(1600f, 1400f), Vec2(3380f, 1980f)), 68f, true))
-                // Pista El Dorado al noroeste
-                roads.add(RoadSegment(listOf(Vec2(180f, 520f), Vec2(1280f, 520f)), 88f, true))
-                // Caracas / Carrera Séptima diagonal al sur
-                roads.add(RoadSegment(listOf(Vec2(2680f, 0f), Vec2(2560f, 1780f), Vec2(2880f, W)), 58f, true))
-                safeCenter = Vec2(1930f, 1590f) // Eje Centro / La Esmeralda
-                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.86f, style = 3, waterGuardY = 2500f..2820f)
+                val cxs = listOf(300f, 780f, 1260f, 1740f, 2220f, 2700f, 3180f, 3660f, 4140f)
+                val cys = listOf(320f, 800f, 1280f, 1760f, 2240f, 2720f, 3200f, 3960f, 4440f)
+                cxs.forEachIndexed { i, x -> roads.add(RoadSegment(listOf(Vec2(x, 0f), Vec2(x, W)), if (i == 1 || i == 4 || i == 7) 56f else 32f, i == 1 || i == 4 || i == 7)) }
+                cys.forEachIndexed { i, y -> roads.add(RoadSegment(listOf(Vec2(0f, y), Vec2(W, y)), if (i == 3 || i == 5) 58f else 32f, i == 3 || i == 5)) }
+                roads.add(RoadSegment(listOf(Vec2(120f, 1840f), Vec2(2140f, 1840f), Vec2(4520f, 2640f)), 72f, true))
+                roads.add(RoadSegment(listOf(Vec2(240f, 680f), Vec2(1700f, 680f)), 96f, true))
+                roads.add(RoadSegment(listOf(Vec2(3580f, 0f), Vec2(3420f, 2380f), Vec2(3840f, W)), 62f, true))
+                safeCenter = Vec2(2560f, 2120f)
+                fillDistinctBlocks(buildings, cxs, cys, safeCenter, rng, density = 0.90f, style = 3, waterGuardY = 3340f..3780f)
             }
         }
 
-        // Presupuesto proporcional + más civiles para mayor escala urbana
-        val scale = kotlin.math.sqrt((node.realPopulation / 600_000.0)).toFloat().coerceIn(1f, 4.2f)
-        val startBudget = (1850f * (1f + (scale - 1f) * 0.55f)).toInt()
-        val civs = (460f * (1f + (scale - 1f) * 0.25f)).toInt().coerceIn(460, 680)
+        // Escala v7.0: 700–1250 civiles visibles y presupuesto inicial equilibrado
+        val scale = kotlin.math.sqrt((node.realPopulation / 600_000.0)).toFloat().coerceIn(1f, 3.6f)
+        val startBudget = (2750f * (1f + (scale - 1f) * 0.22f)).toInt()
+        val civs = (760f + (scale - 1f) * 185f).toInt().coerceIn(740, 1280)
 
         return SectorData(
             id = node.id,
@@ -277,15 +270,15 @@ object ColombiaCampaign {
             buildings = buildings,
             waterBodies = waters,
             hiddenOutbreakZones = listOf(
-                Vec2(180f, 180f), Vec2(W - 180f, 180f),
-                Vec2(180f, W - 180f), Vec2(W - 180f, W - 180f),
-                Vec2(W * 0.5f, 160f), Vec2(W * 0.5f, W - 160f),
-                Vec2(160f, W * 0.5f), Vec2(W - 160f, W * 0.5f)
+                Vec2(220f, 220f), Vec2(W - 220f, 220f),
+                Vec2(220f, W - 220f), Vec2(W - 220f, W - 220f),
+                Vec2(W * 0.5f, 200f), Vec2(W * 0.5f, W - 200f),
+                Vec2(200f, W * 0.5f), Vec2(W - 200f, W * 0.5f)
             ),
             landmarks = listOf(
                 SectorLandmark(node.sectorNames.first, LandmarkKind.CAPITOL, safeCenter.x, safeCenter.y),
-                SectorLandmark(node.sectorNames.second, LandmarkKind.STATION, 2520f, 1680f),
-                SectorLandmark(node.sectorNames.third, LandmarkKind.HOSPITAL, 740f, 620f)
+                SectorLandmark(node.sectorNames.second, LandmarkKind.STATION, 3360f, 2240f),
+                SectorLandmark(node.sectorNames.third, LandmarkKind.HOSPITAL, 960f, 820f)
             ),
             suggestedSafeCenter = safeCenter,
             orderIndex = node.orderIndex
@@ -313,42 +306,57 @@ object ColombiaCampaign {
                 if (mx > maxAllowedX) continue
                 if (waterGuardX != null && mx in waterGuardX) continue
                 if (waterGuardY != null && my in waterGuardY) continue
-                if (kotlin.math.hypot(mx - safeCenter.x, my - safeCenter.y) < 210f) continue
-                if (my < 640f && mx < 1260f) continue
+                if (kotlin.math.hypot(mx - safeCenter.x, my - safeCenter.y) < 220f) continue
+                if (my < 760f && mx < 1640f) continue
                 if (rng.nextFloat() > density) continue
 
                 val bx = allX[xi] + 52f
                 val by = allY[yi] + 52f
                 val bw = (allX[xi + 1] - allX[xi]) - 104f
                 val bh = (allY[yi + 1] - allY[yi]) - 104f
-                if (bw < 78f || bh < 78f) continue
+                if (bw < 80f || bh < 80f) continue
+
+                val centerProximity = 1f - (kotlin.math.hypot(mx - W * 0.5f, my - W * 0.5f) / (W * 0.72f)).coerceIn(0f, 1f)
+                fun hTier(): Int {
+                    val roll = rng.nextFloat() + centerProximity * 0.42f
+                    return when {
+                        roll > 1.05f -> 3
+                        roll > 0.62f -> 2
+                        else -> 1
+                    }
+                }
 
                 when (style) {
-                    0 -> { // Laderas / bloques mixtos en L
-                        buildings.add(rect(bx, by, bw * 0.42f, bh * 0.90f))
-                        buildings.add(rect(bx + bw * 0.52f, by, bw * 0.46f, bh * 0.42f))
+                    0 -> {
+                        buildings.add(rect(bx, by, bw * 0.43f, bh * 0.43f, hTier()))
+                        buildings.add(rect(bx + bw * 0.53f, by, bw * 0.43f, bh * 0.43f, hTier()))
+                        buildings.add(rect(bx, by + bh * 0.53f, bw * 0.90f, bh * 0.41f, hTier()))
                     }
-                    1 -> { // Manzanas rectangulares alargadas
-                        buildings.add(rect(bx, by, bw * 0.92f, bh * 0.36f))
-                        buildings.add(rect(bx + 10f, by + bh * 0.54f, bw * 0.88f, bh * 0.38f))
+                    1 -> {
+                        buildings.add(rect(bx, by, bw * 0.94f, bh * 0.39f, hTier()))
+                        buildings.add(rect(bx + 8f, by + bh * 0.53f, bw * 0.43f, bh * 0.41f, hTier()))
+                        buildings.add(rect(bx + bw * 0.53f, by + bh * 0.53f, bw * 0.43f, bh * 0.41f, hTier()))
                     }
-                    2 -> { // Patios / torres costeras separadas
-                        buildings.add(rect(bx + 10f, by + 10f, bw * 0.36f, bh * 0.36f))
-                        buildings.add(rect(bx + bw * 0.56f, by + bh * 0.48f, bw * 0.38f, bh * 0.40f))
+                    2 -> {
+                        buildings.add(rect(bx + 8f, by + 8f, bw * 0.39f, bh * 0.39f, hTier()))
+                        buildings.add(rect(bx + bw * 0.53f, by + 8f, bw * 0.40f, bh * 0.39f, hTier()))
+                        buildings.add(rect(bx + 8f, by + bh * 0.52f, bw * 0.40f, bh * 0.40f, hTier()))
+                        buildings.add(rect(bx + bw * 0.53f, by + bh * 0.52f, bw * 0.40f, bh * 0.40f, hTier()))
                     }
-                    else -> { // Metrópoli densa de 4 esquinas (Bogotá)
-                        buildings.add(rect(bx, by, bw * 0.42f, bh * 0.42f))
-                        buildings.add(rect(bx + bw * 0.54f, by, bw * 0.44f, bh * 0.42f))
-                        buildings.add(rect(bx, by + bh * 0.54f, bw * 0.42f, bh * 0.42f))
-                        buildings.add(rect(bx + bw * 0.54f, by + bh * 0.54f, bw * 0.44f, bh * 0.42f))
+                    else -> {
+                        buildings.add(rect(bx, by, bw * 0.43f, bh * 0.43f, hTier()))
+                        buildings.add(rect(bx + bw * 0.53f, by, bw * 0.43f, bh * 0.43f, hTier()))
+                        buildings.add(rect(bx, by + bh * 0.53f, bw * 0.43f, bh * 0.43f, hTier()))
+                        buildings.add(rect(bx + bw * 0.53f, by + bh * 0.53f, bw * 0.43f, bh * 0.43f, hTier()))
                     }
                 }
             }
         }
     }
 
-    private fun rect(x: Float, y: Float, w: Float, h: Float) = BuildingPolygon(
-        listOf(Vec2(x, y), Vec2(x + w, y), Vec2(x + w, y + h), Vec2(x, y + h))
+    private fun rect(x: Float, y: Float, w: Float, h: Float, heightLevel: Int = 1) = BuildingPolygon(
+        points = listOf(Vec2(x, y), Vec2(x + w, y), Vec2(x + w, y + h), Vec2(x, y + h)),
+        heightLevel = heightLevel
     )
 
     fun formatPopulation(pop: Long): String = when {

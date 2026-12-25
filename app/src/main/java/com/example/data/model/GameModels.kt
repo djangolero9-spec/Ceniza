@@ -3,7 +3,7 @@ package com.example.data.model
 import androidx.annotation.Keep
 
 enum class GameMode(val label: String, val subtitle: String) {
-    CAMPAIGN("LIBERAR COLOMBIA", "Resiste la horda real (1:10) y salva civiles"),
+    CAMPAIGN("LIBERAR COLOMBIA", "4 oleadas crecientes · resiste la horda 1:10"),
     SURVIVAL("SUPERVIVENCIA", "Asedios infinitos escalados por población")
 }
 
@@ -27,43 +27,63 @@ enum class DifficultyLevel(
         damageScale = 1.0f,
         killRewardScale = 1.0f,
         startingBudgetScale = 1.0f,
-        waveDurationSec = 140f
+        waveDurationSec = 120f
     ),
     HARD(
         label = "DIFÍCIL",
-        subtitle = "Mayor presión · hordas más rápidas",
+        subtitle = "Mayor presión · hordas más rápidas y resistentes",
         zombieScale = 1.25f,
-        speedScale = 1.15f,
+        speedScale = 1.14f,
         hpScale = 1.18f,
-        damageScale = 1.3f,
-        killRewardScale = 0.9f,
+        damageScale = 1.28f,
+        killRewardScale = 0.90f,
         startingBudgetScale = 0.92f,
-        waveDurationSec = 165f
+        waveDurationSec = 140f
     ),
     NIGHTMARE(
         label = "PESADILLA",
-        subtitle = "Asedio brutal · requiere artillería y refugios",
+        subtitle = "Asedio brutal · exige artillería, puentes y B-52",
         zombieScale = 1.55f,
-        speedScale = 1.28f,
+        speedScale = 1.26f,
         hpScale = 1.38f,
-        damageScale = 1.6f,
+        damageScale = 1.55f,
         killRewardScale = 0.85f,
         startingBudgetScale = 0.85f,
-        waveDurationSec = 190f
+        waveDurationSec = 160f
     )
 }
 
 enum class QualityMode(val label: String, val subtitle: String) {
     AUTO("AUTO", "Detecta gama y ajusta en vivo"),
-    LOW("BAJO", "Ahorro · 30 FPS · puntos ligeros"),
-    MEDIUM("MEDIO", "Equilibrado · 60 FPS · trazadoras"),
-    HIGH("ALTO", "Máximo · radar, agua, sombras y partículas")
+    LOW("BAJO", "Ahorro · 700 civiles · 900 zombis · 30 FPS"),
+    MEDIUM("MEDIO", "Equilibrado · 1050 civiles · 1500 zombis · 60 FPS"),
+    HIGH("ALTO", "Máximo · 1400 civiles · 2000 zombis · detalles HD")
 }
 
 enum class EffectiveQualityTier(val label: String) {
     LOW("BAJO"),
     MEDIUM("MEDIO"),
     HIGH("ALTO")
+}
+
+/**
+ * Paleta cartográfica unificada de alto contraste (inspirada en Zombies Aren't Real)
+ * para usar en BAJO, MEDIO y ALTO sin perder legibilidad de manzanas, ríos ni sobrevivientes.
+ */
+object MapRenderStyle {
+    const val GROUND_HEX = 0xFF211F2D
+    const val SHADOW_HEX = 0xFF15141E
+    const val ROAD_MINOR_HEX = 0xFF2E3244
+    const val ROAD_MAJOR_HEX = 0xFF3C4359
+    const val ROAD_CASING_HEX = 0xFF191B26
+    const val WATER_FILL_HEX = 0xFF1E4C78
+    const val WATER_SHORE_HEX = 0xFF428EC9
+    const val BRIDGE_DECK_HEX = 0xFF565E78
+    const val BRIDGE_DAMAGED_HEX = 0xFF8C463B
+    const val BLOCK_LOW_HEX = 0xFF85785F
+    const val BLOCK_MID_HEX = 0xFF9E8F72
+    const val BLOCK_TALL_HEX = 0xFFB0A285
+    const val BLOCK_STROKE_HEX = 0xFF574E3E
 }
 
 data class QualityProfile(
@@ -86,42 +106,42 @@ data class QualityProfile(
         fun forTier(tier: EffectiveQualityTier): QualityProfile = when (tier) {
             EffectiveQualityTier.LOW -> QualityProfile(
                 tier = EffectiveQualityTier.LOW,
-                maxAgents = 900,
-                maxCivilians = 280,
-                concurrentZombieCap = 540,
-                maxParticles = 0,
+                maxAgents = 2100,
+                maxCivilians = 700,
+                concurrentZombieCap = 900,
+                maxParticles = 90,
                 targetFrameMs = 33_333_333L,
                 drawRadarSweep = false,
-                drawBuildingShadows = false,
+                drawBuildingShadows = true,
                 drawBuildingDetails = false,
                 drawGlowEffects = false,
                 drawTracers = false,
                 drawWaterRipples = false,
                 drawHeliShadow = false,
-                mapBitmapSize = 1024
+                mapBitmapSize = 1536
             )
             EffectiveQualityTier.MEDIUM -> QualityProfile(
                 tier = EffectiveQualityTier.MEDIUM,
-                maxAgents = 1650,
-                maxCivilians = 480,
-                concurrentZombieCap = 1050,
-                maxParticles = 120,
+                maxAgents = 2850,
+                maxCivilians = 1050,
+                concurrentZombieCap = 1500,
+                maxParticles = 260,
                 targetFrameMs = 16_666_666L,
                 drawRadarSweep = true,
                 drawBuildingShadows = true,
-                drawBuildingDetails = false,
+                drawBuildingDetails = true,
                 drawGlowEffects = false,
                 drawTracers = true,
                 drawWaterRipples = true,
                 drawHeliShadow = false,
-                mapBitmapSize = 1408
+                mapBitmapSize = 1920
             )
             EffectiveQualityTier.HIGH -> QualityProfile(
                 tier = EffectiveQualityTier.HIGH,
-                maxAgents = 2400,
-                maxCivilians = 680,
-                concurrentZombieCap = 1600,
-                maxParticles = 260,
+                maxAgents = 3650,
+                maxCivilians = 1400,
+                concurrentZombieCap = 2000,
+                maxParticles = 540,
                 targetFrameMs = 0L,
                 drawRadarSweep = true,
                 drawBuildingShadows = true,
@@ -130,7 +150,7 @@ data class QualityProfile(
                 drawTracers = true,
                 drawWaterRipples = true,
                 drawHeliShadow = true,
-                mapBitmapSize = 1792
+                mapBitmapSize = 2304
             )
         }
     }
@@ -151,7 +171,8 @@ data class RoadSegment(
 )
 
 data class BuildingPolygon(
-    val points: List<Vec2>
+    val points: List<Vec2>,
+    val heightLevel: Int = 1 // 1 = bajo, 2 = medio, 3 = alto (bono Francotirador)
 )
 
 data class WaterBody(
@@ -183,7 +204,7 @@ data class SectorData(
     val difficulty: Int,
     val latitude: Double,
     val longitude: Double,
-    val worldSize: Float = 3600f,
+    val worldSize: Float = 4800f,
     val realPopulation: Long = 618_500L,
     val baseCivilians: Int,
     val initialZombies: Int,
@@ -193,213 +214,37 @@ data class SectorData(
     val waterBodies: List<WaterBody> = emptyList(),
     val hiddenOutbreakZones: List<Vec2>,
     val landmarks: List<SectorLandmark> = emptyList(),
-    val suggestedSafeCenter: Vec2 = Vec2(1800f, 1800f),
+    val suggestedSafeCenter: Vec2 = Vec2(2400f, 2400f),
     val orderIndex: Int = 99,
     val savedAtMs: Long = 0L,
     val cacheSizeBytes: Int = 0
 ) {
     val hasWater: Boolean get() = waterBodies.isNotEmpty()
 
-    /** Regla 1:10: Bucaramanga 618k → 61,850; Bogotá 7.95M → 794,600; Beijing 21M → 2.1M */
+    /** Regla 1:10: Bucaramanga 618k → 61,850; Bogotá 7.95M → 794,600 */
     val simulatedHordeTotal: Int get() = (realPopulation / 10L).toInt().coerceIn(5_000, 3_500_000)
-
-    /** Factor logarítmico suave para escalar presupuesto y potencia de fuego de forma justa. */
-    val cityScaleFactor: Float
-        get() = kotlin.math.sqrt((realPopulation.coerceAtLeast(300_000L) / 600_000.0)).toFloat().coerceIn(1f, 5.5f)
 }
 
-enum class DockTab(val label: String) {
-    ZONE("ZONA"),
-    TROOPS("TROPAS"),
-    DEFENSE("DEFENSA"),
-    FLEET("FLOTA")
+enum class ViewMode(val label: String) {
+    CLASSES("Clases"),
+    HEIGHT("Altura")
 }
 
-enum class ZoneTool(val label: String, val shortLabel: String, val costHint: String) {
-    SAFE_ZONE_POLY("Polígono Libre", "POLÍG.", "Puntos"),
-    GATE("Puerta Pasiva", "PUERTA", "$60")
+enum class InputMode(val label: String) {
+    CLICK("Modo Clic"),
+    PAINT("Modo Pintura")
 }
 
-enum class BuildingRole(
-    val label: String,
-    val shortLabel: String,
-    val cost: Int,
-    val range: Float,
-    val maxHp: Float,
-    val description: String
-) {
-    NONE("Sin asignar", "VACÍO", 0, 0f, 360f, "Edificio asegurado dentro de tu zona"),
-    RADIO_TOWER("Torre de Radio", "RADIO", 150, 1450f, 340f, "Atrae civiles dentro de su anillo y detecta brotes"),
-    SUPPLY_DEPOT("Depósito Suministros", "SUMIN.", 180, 720f, 400f, "Recarga munición, genera créditos y repara muros"),
-    SHELTER("Refugio Civil", "REFUGIO", 130, 280f, 460f, "Obligatorio · resguarda hasta 140 civiles")
-}
-
-enum class TroopType(
-    val label: String,
-    val shortLabel: String,
-    val cost: Int,
-    val range: Float,
-    val rooftopOnly: Boolean = false,
-    val allowRooftop: Boolean = false,
-    val requiresActive: Boolean = false,
-    val cooldownSec: Float = 0f,
-    val maxAmmo: Int = 24,
-    val description: String
-) {
-    SOLDIER(
-        label = "Soldado",
-        shortLabel = "SOLDADO",
-        cost = 45,
-        range = 400f,
-        allowRooftop = true,
-        maxAmmo = 26,
-        description = "Calle o azotea · se recarga en Suministros"
-    ),
-    POLICE(
-        label = "Policía",
-        shortLabel = "POLICÍA",
-        cost = 35,
-        range = 340f,
-        allowRooftop = true,
-        maxAmmo = 18,
-        description = "Calle o azotea · escolta ágil"
-    ),
-    ROOFTOP_SNIPER(
-        label = "Francotirador",
-        shortLabel = "SNIPER",
-        cost = 95,
-        range = 760f,
-        rooftopOnly = true,
-        description = "Solo azotea · elimina brutos y anfibios"
-    ),
-    PARATROOPERS(
-        label = "Paracaidistas",
-        shortLabel = "PARAC.",
-        cost = 155,
-        range = 160f,
-        requiresActive = true,
-        cooldownSec = 15f,
-        description = "Avión con 5 soldados en cualquier calle"
-    )
-}
-
-enum class StructureType(
-    val label: String,
-    val shortLabel: String,
-    val cost: Int,
-    val range: Float,
-    val fireRate: Float,
-    val damage: Float,
-    val maxHp: Float,
-    val blastRadius: Float = 0f,
-    val description: String
-) {
-    TURRET(
-        label = "Torreta Automática",
-        shortLabel = "TORRETA",
-        cost = 120,
-        range = 430f,
-        fireRate = 6.2f,
-        damage = 32f,
-        maxHp = 220f,
-        description = "Fuego rápido en avenidas y puertas"
-    ),
-    MORTAR(
-        label = "Mortero Táctico",
-        shortLabel = "MORTERO",
-        cost = 220,
-        range = 880f,
-        fireRate = 0.5f,
-        damage = 195f,
-        maxHp = 180f,
-        blastRadius = 125f,
-        description = "Explosiones medias · daña edificios"
-    ),
-    HOWITZER(
-        label = "Obús Pesado",
-        shortLabel = "OBÚS",
-        cost = 420,
-        range = 1480f,
-        fireRate = 0.28f,
-        damage = 360f,
-        maxHp = 240f,
-        blastRadius = 210f,
-        description = "Artillería pesada · derrumba edificios"
-    ),
-    BARRIER(
-        label = "Barricada",
-        shortLabel = "BARRERA",
-        cost = 40,
-        range = 40f,
-        fireRate = 0f,
-        damage = 0f,
-        maxHp = 520f,
-        description = "Cierre rápido de callejón"
-    )
-}
-
-enum class ForceType(
-    val label: String,
-    val shortLabel: String,
-    val cost: Int,
-    val cooldownSec: Float,
-    val radius: Float,
-    val waterOnly: Boolean = false,
-    val requiresActive: Boolean = false,
-    val description: String
-) {
-    EVAC_BUS(
-        label = "Autobús de Evacuación",
-        shortLabel = "AUTOBÚS",
-        cost = 110,
-        cooldownSec = 10f,
-        radius = 105f,
-        description = "Recorre calles · carga hasta 30 civiles rápido"
-    ),
-    TANK(
-        label = "Tanque / Blindado",
-        shortLabel = "TANQUE",
-        cost = 250,
-        cooldownSec = 18f,
-        radius = 125f,
-        description = "Solo calle · cañón que derrumba edificios"
-    ),
-    BATTLESHIP(
-        label = "Acorazado Naval",
-        shortLabel = "ACORAZ.",
-        cost = 320,
-        cooldownSec = 24f,
-        radius = 165f,
-        waterOnly = true,
-        description = "Solo agua · salvas navales de demolición"
-    ),
-    GUNSHIP(
-        label = "Gunship Artillado",
-        shortLabel = "GUNSHIP",
-        cost = 150,
-        cooldownSec = 18f,
-        radius = 190f,
-        requiresActive = true,
-        description = "Helicóptero Gatling orbital (14 s)"
-    ),
-    AIRSTRIKE(
-        label = "Bombardeo Aéreo",
-        shortLabel = "BOMBA",
-        cost = 190,
-        cooldownSec = 22f,
-        radius = 230f,
-        requiresActive = true,
-        description = "Ataque destructivo · abre atajos en edificios"
-    ),
-    CARPET_BOMB(
-        label = "Saturación Pesada",
-        shortLabel = "SATUR.",
-        cost = 360,
-        cooldownSec = 32f,
-        radius = 250f,
-        requiresActive = true,
-        description = "5 bombas pesadas en línea · demolición total"
-    )
+enum class TacticalAction {
+    NONE,
+    DRAW_SAFE_ZONE,
+    PLACE_WALL,
+    PLACE_GATE,
+    DRAW_CORRIDOR,
+    PLACE_WAIT_POINT,
+    UPGRADE_MODE,
+    DEPLOY_EQUIPMENT,
+    CAST_BATTLE
 }
 
 enum class MatchRank(val code: String, val title: String) {
@@ -460,10 +305,17 @@ enum class BattlePhase {
     DEFEAT
 }
 
+data class UnitKillStat(
+    val label: String,
+    val colorHex: Long,
+    val kills: Int
+)
+
 data class SelectedEntityInfo(
     val isGate: Boolean = false,
     val isVehicle: Boolean = false,
     val isBuilding: Boolean = false,
+    val isBridge: Boolean = false,
     val id: Int,
     val title: String,
     val subtitle: String,
@@ -471,13 +323,17 @@ data class SelectedEntityInfo(
     val ammoRatio: Float = 1f,
     val kills: Int = 0,
     val sellRefund: Int = 0,
-    val gateOpen: Boolean = true,
     val buildingCaptured: Boolean = false,
     val buildingDestroyed: Boolean = false,
-    val buildingRole: BuildingRole = BuildingRole.NONE,
-    val shelteredCivilians: Int = 0,
+    val assignedCard: EquipmentCard? = null,
+    val upgradeLevel: Int = 1,
+    val maxUpgradeLevel: Int = 3,
+    val nextUpgradeCost: Int = 0,
+    val nextUpgradeLabel: String? = null,
+    val heightLevel: Int = 1,
     val doorBreached: Boolean = false,
-    val doorHpRatio: Float = 1f
+    val doorHpRatio: Float = 1f,
+    val canResupply: Boolean = true
 )
 
 data class HudSnapshot(
@@ -485,41 +341,49 @@ data class HudSnapshot(
     val mode: GameMode = GameMode.CAMPAIGN,
     val difficulty: DifficultyLevel = DifficultyLevel.NORMAL,
     val currentDistrict: Int = 1,
-    val totalDistricts: Int = 3,
+    val totalDistricts: Int = 4,
     val currentDistrictName: String = "Centro",
     val currentWave: Int = 1,
-    val totalWaves: Int = 3,
+    val totalWaves: Int = 4,
     val waveProgress: Float = 0f,
-    val wavePhaseLabel: String = "EN ESPERA",
-    val budget: Int = 1850,
+    val wavePhaseLabel: String = "PLANIFICACIÓN",
+    val budget: Int = 2850,
+    val phPoints: Int = 2,
+    val phMaxEarned: Int = 2,
     val cityPopulation: Long = 618_500L,
     val hordeTargetTotal: Int = 61_850,
     val hordeRemainingTotal: Int = 61_850,
     val swarmWeight: Int = 1,
     val civiliansAlive: Int = 0,
-    val civiliansEvacuated: Int = 0,
-    val civiliansSheltered: Int = 0,
+    val civiliansSafeInZone: Int = 0,
     val civiliansInBuses: Int = 0,
     val civiliansTotal: Int = 0,
+    val civiliansInfected: Int = 0,
+    val civiliansCollateral: Int = 0,
     val zombiesActive: Int = 0,
+    val zombiesExplosiveActive: Int = 0,
+    val zombiesAmphibiousActive: Int = 0,
+    val zombiesBruteActive: Int = 0,
     val zombiesTotalWave: Int = 0,
     val zombiesKilledWave: Int = 0,
     val zombiesEliminated: Int = 0,
-    val amphibiousActive: Int = 0,
-    val civiliansInfected: Int = 0,
-    val civiliansCollateral: Int = 0,
     val safeZonesActive: Int = 0,
+    val maxSafeZones: Int = 4,
     val safeZonesFallen: Int = 0,
+    val coveragePercent: Float = 0f,
+    val maxCoveragePercent: Float = 29f,
     val buildingsDestroyed: Int = 0,
-    val activeRadioCount: Int = 0,
-    val activeSupplyCount: Int = 0,
-    val activeShelterCount: Int = 0,
+    val bridgesIntact: Int = 0,
+    val bridgesTotal: Int = 0,
+    val corridorsCount: Int = 0,
+    val waitPointsCount: Int = 0,
     val outOfAmmoCount: Int = 0,
     val gatesTotalCount: Int = 0,
     val elapsedSeconds: Int = 0,
-    val speedMultiplier: Int = 1,
-    val forceCooldowns: Map<ForceType, Float> = emptyMap(),
-    val troopCooldowns: Map<TroopType, Float> = emptyMap(),
+    val speedMultiplier: Float = 1f,
+    val battleCooldowns: Map<BattleCard, Float> = emptyMap(),
+    val battleUsesRemaining: Map<BattleCard, Int> = emptyMap(),
+    val unitKills: List<UnitKillStat> = emptyList(),
     val fps: Int = 60,
     val effectiveTier: EffectiveQualityTier = EffectiveQualityTier.MEDIUM,
     val statusNotice: String? = null,
@@ -529,5 +393,6 @@ data class HudSnapshot(
     val draftPointsCount: Int = 0,
     val draftBuildingsCount: Int = 0,
     val draftZoneCost: Int = 0,
+    val draftCoveragePercent: Float = 0f,
     val draftZoneValid: Boolean = false
 )

@@ -1,526 +1,243 @@
 package com.example.game.engine
 
+import com.example.data.model.BattleCard
 import com.example.data.model.BattlePhase
-import com.example.data.model.BuildingRole
 import com.example.data.model.DifficultyLevel
 import com.example.data.model.EffectiveQualityTier
-import com.example.data.model.ForceType
+import com.example.data.model.EquipmentCard
 import com.example.data.model.GameMode
 import com.example.data.model.HudSnapshot
+import com.example.data.model.LoadoutConfig
 import com.example.data.model.MatchRank
 import com.example.data.model.MissionOutcome
+import com.example.data.model.PerkCard
 import com.example.data.model.QualityProfile
 import com.example.data.model.SectorData
 import com.example.data.model.SelectedEntityInfo
-import com.example.data.model.StructureType
-import com.example.data.model.TroopType
+import com.example.data.model.UnitKillStat
 import com.example.data.model.Vec2
-import com.example.game.audio.SfxEvent
-import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-class PlacedStructure(
-    val id: Int,
-    val type: StructureType,
-    var x: Float,
-    var y: Float,
-    var hp: Float,
-    val maxHp: Float,
-    var ammo: Float = when (type) {
-        StructureType.TURRET -> 60f
-        StructureType.MORTAR -> 12f
-        StructureType.HOWITZER -> 8f
-        StructureType.BARRIER -> 0f
-    },
-    val maxAmmo: Float = when (type) {
-        StructureType.TURRET -> 60f
-        StructureType.MORTAR -> 12f
-        StructureType.HOWITZER -> 8f
-        StructureType.BARRIER -> 0f
-    },
-    var cooldown: Float = 0f,
-    var aimAngle: Float = 0f,
-    var kills: Int = 0
-)
-
-class RooftopUnit(
-    val id: Int,
-    val buildingId: Int,
-    val isSniper: Boolean,
-    val isSoldier: Boolean = false,
-    var x: Float,
-    var y: Float,
-    var ammo: Float = if (isSniper) 16f else if (isSoldier) 26f else 18f,
-    val maxAmmo: Float = if (isSniper) 16f else if (isSoldier) 26f else 18f,
-    var cooldown: Float = 0f,
-    var aimAngle: Float = 0f,
-    var kills: Int = 0
-)
-
-class TracerFx(var active: Boolean = false, var x1: Float = 0f, var y1: Float = 0f, var x2: Float = 0f, var y2: Float = 0f, var life: Float = 0f, var maxLife: Float = 0.14f, var heavy: Boolean = false)
-class ShellFx(var active: Boolean = false, var sx: Float = 0f, var sy: Float = 0f, var tx: Float = 0f, var ty: Float = 0f, var progress: Float = 0f, var duration: Float = 0.9f, var radius: Float = 125f, var damage: Float = 190f, var isAirstrike: Boolean = false, var structuralDmg: Float = 160f)
-class ShockwaveFx(var active: Boolean = false, var x: Float = 0f, var y: Float = 0f, var maxRadius: Float = 150f, var progress: Float = 0f, var colorType: Int = 0)
-class ParticleFx(var active: Boolean = false, var x: Float = 0f, var y: Float = 0f, var vx: Float = 0f, var vy: Float = 0f, var life: Float = 0f, var maxLife: Float = 0.4f, var size: Float = 4f, var colorType: Int = 0)
-
 /**
- * Orquestador táctico v4.0:
- * - Escala poblacional real 1:10 (Campaña Colombia y ciudades mundiales OSM).
- * - Doble Flow Field Dijkstra (terrestre + anfibio para zombis morados).
- * - Edificios reales destructibles (escombros + apertura de atajos + pérdida de rol/azoteas).
- * - Cuartel habilita soldados en azotea; Refugio almacena civiles; Radio y Suministros ampliados.
- * - Puertas pasivas de un solo sentido; Autobús rutero rápido; Obús y Bombardeo de Saturación.
+ * Motor unificado Brote Cero v7.0:
+ * Conecta Mazo de Cartas (16 Equipamiento $, 15 Batalla PH, 6 Ventajas), Zonas Seguras <= 29% (4 máx),
+ * 700-1400 sobrevivientes visibles sin desaparecer, puentes destructibles, AC-130 (12 ráfagas seguras) y B-52.
  */
 class SimulationEngine(
     val sector: SectorData,
     val mode: GameMode,
-    val difficulty: DifficultyLevel = DifficultyLevel.NORMAL,
-    initialTier: EffectiveQualityTier
-) {
-    var profile: QualityProfile = QualityProfile.forTier(initialTier)
-        private set
+    val difficulty: DifficultyLevel,
+    val loadout: LoadoutConfig = LoadoutConfig(),
+    initialTier: EffectiveQualityTier = EffectiveQualityTier.MEDIUM
+) : CombatCallbacks {
 
     val world = WorldMapSystem(sector)
     val safeZones = SafeZoneManager()
     val buildingRoles = BuildingRoleSystem(sector)
-    val districts = DistrictCampaignSystem(sector)
-    val pool = EntityPool(capacity = 2400, worldSize = sector.worldSize)
-    val vehiclesAir = VehicleAndAirSystem()
+    val hazards = HazardAndBridgeSystem()
+    val vehicles = VehicleAndAirSystem()
     val horde = HordeDirector(sector, mode, difficulty)
+    val districts = DistrictCampaignSystem(sector)
 
-    val structures = ArrayList<PlacedStructure>(80)
-    val rooftopUnits = ArrayList<RooftopUnit>(72)
-    private var nextStructId = 1
-    private var nextRoofId = 1
+    var qualityTier: EffectiveQualityTier = initialTier
+        private set
+    var qualityProfile: QualityProfile = QualityProfile.forTier(initialTier)
+        private set
 
-    val tracers = Array(96) { TracerFx() }
-    private var tracerCursor = 0
-    val shells = Array(40) { ShellFx() }
-    val shockwaves = Array(24) { ShockwaveFx() }
-    private var shockCursor = 0
-    val particles = Array(260) { ParticleFx() }
-    private var particleCursor = 0
+    val pool = EntityPool(capacity = 3650, worldSize = sector.worldSize)
+    val tracers = ArrayList<TracerSegment>(180)
+    val draftVertices = ArrayList<Vec2>(16)
+    val draftCorridorPoints = ArrayList<Vec2>(24)
 
     var phase: BattlePhase = BattlePhase.PLANNING
         private set
-    var budget: Int = computeStartingBudget()
+    var budget: Int = (sector.startingBudget * difficulty.startingBudgetScale).toInt()
         private set
-    var speedMultiplier: Int = 1 // 1, 2, 3
-    var simTimeSec: Float = 0f
+    var phPoints: Int = 2
+        private set
+    var phMaxEarned: Int = 2
+        private set
+    var speedMultiplier: Float = 1f
+        private set
+    var elapsedSeconds: Float = 0f
         private set
 
-    val forceCooldowns = HashMap<ForceType, Float>()
-    val troopCooldowns = HashMap<TroopType, Float>()
-
-    private var flowRefreshTimer = 0f
-    private var totalCivilians = 0
-    private var evacuatedCount = 0
-    private var infectedCount = 0
-    private var collateralCount = 0
-    private var zombiesKilledDots = 0
-    private var zombiesKilledWaveDots = 0
-    private var aliveCivilians = 0
-    private var aliveZombies = 0
-    private var aliveAmphibious = 0
-
-    var selectedStructureId: Int? = null
-    var selectedGateId: Int? = null
-    var selectedVehicleId: Int? = null
-    var selectedBuildingId: Int? = null
-
-    var fpsEstimate: Int = 60
+    var civiliansInitialCount: Int = 0
         private set
-    private var statusNotice: String? = null
+    var civiliansInfected: Int = 0
+        private set
+    var civiliansCollateral: Int = 0
+        private set
+    var zombiesKilledTotal: Int = 0
+        private set
+
+    var selectedBuildingId: Int = -1
+        private set
+    var selectedVehicleId: Int = -1
+        private set
+    var selectedStreetUnitId: Int = -1
+        private set
+    var selectedGateId: Int = -1
+        private set
+
+    var statusNotice: String? = null
+        private set
     private var noticeTimer = 0f
-    private var rng = Random(sector.id.hashCode().toLong() + 4040L)
+    private var flowRebuildTimer = 0f
+    private var rng = Random(sector.id.hashCode().toLong() + 991L)
 
-    var lastOutcome: MissionOutcome? = null
-        private set
-    var onSfx: ((SfxEvent) -> Unit)? = null
-    var onCameraFocus: ((Vec2) -> Unit)? = null
+    private val battleCooldowns = LinkedHashMap<BattleCard, Float>()
+    private val battleUsesRemaining = LinkedHashMap<BattleCard, Int>()
+    private val unitKillsMap = LinkedHashMap<String, Pair<Long, Int>>()
 
-    private val cityScale = sector.cityScaleFactor
+    private var previewCollateralCount = 0
+    private var latestFps = 60
+    private var missionOutcome: MissionOutcome? = null
+
+    private val hpBonusScale: Float get() = if (loadout.hasPerk(PerkCard.REINFORCED_CONCRETE)) 1.35f else 1f
+    private val fireScale: Float get() = if (loadout.hasPerk(PerkCard.HOTTER_FIRE)) 1.45f else 1f
+    private val airDelayScale: Float get() = if (loadout.hasPerk(PerkCard.QUICK_DEPLOY)) 0.60f else 1f
+    val maxSafeZonesLimit: Int get() = SafeZoneManager.BASE_MAX_ZONES + if (loadout.hasPerk(PerkCard.EXTRA_ZONES)) 1 else 0
+    val maxCoverageRatioLimit: Float get() = SafeZoneManager.BASE_MAX_COVERAGE + if (loadout.hasPerk(PerkCard.EXTRA_ZONES)) 0.08f else 0f
 
     init {
-        reset()
+        resetMatch()
     }
 
-    private fun computeStartingBudget(): Int =
-        (sector.startingBudget * difficulty.startingBudgetScale).toInt().coerceAtLeast(1400)
-
-    private fun rewardPerDot(): Int =
-        ((4f + (cityScale - 1f) * 1.4f) * difficulty.killRewardScale).toInt().coerceIn(3, 12)
-
-    fun applyQualityTier(tier: EffectiveQualityTier) {
-        if (profile.tier == tier) return
-        profile = QualityProfile.forTier(tier)
-    }
-
-    fun reportFps(fps: Int, allowAutoDegrade: Boolean): EffectiveQualityTier? {
-        fpsEstimate = fps
-        if (!allowAutoDegrade || phase != BattlePhase.ACTIVE) return null
-        return when {
-            profile.tier == EffectiveQualityTier.HIGH && fps in 5..35 -> {
-                profile = QualityProfile.forTier(EffectiveQualityTier.MEDIUM)
-                showNotice("Auto-ajuste: modo MEDIO para fluidez")
-                EffectiveQualityTier.MEDIUM
-            }
-            profile.tier == EffectiveQualityTier.MEDIUM && fps in 5..20 -> {
-                profile = QualityProfile.forTier(EffectiveQualityTier.LOW)
-                showNotice("Auto-ajuste: modo BAJO para estabilidad")
-                EffectiveQualityTier.LOW
-            }
-            else -> null
-        }
-    }
-
-    fun showNotice(msg: String, duration: Float = 2.6f) {
-        statusNotice = msg
-        noticeTimer = duration
-    }
-
-    fun reset() {
+    fun resetMatch() {
         rng = Random(sector.id.hashCode().toLong() + System.nanoTime())
         pool.clear()
         safeZones.clear()
-        buildingRoles.reset()
-        districts.reset()
-        vehiclesAir.clear()
+        hazards.clear()
+        vehicles.clear()
+        tracers.clear()
+        draftVertices.clear()
+        draftCorridorPoints.clear()
         horde.reset()
-        structures.clear()
-        rooftopUnits.clear()
-        tracers.forEach { it.active = false }
-        shells.forEach { it.active = false }
-        shockwaves.forEach { it.active = false }
-        particles.forEach { it.active = false }
-        forceCooldowns.clear()
-        troopCooldowns.clear()
-        clearSelection()
+        districts.reset()
+
+        val bridgeStartRatio = if (loadout.hasPerk(PerkCard.WEAK_BRIDGES)) 0.28f else 1f
+        world.resetBridges(hpScale = if (loadout.hasPerk(PerkCard.WEAK_BRIDGES)) 1f else hpBonusScale, startRatio = bridgeStartRatio)
+        buildingRoles.reset(hpScale = hpBonusScale)
 
         phase = BattlePhase.PLANNING
-        budget = computeStartingBudget()
-        speedMultiplier = 1
-        simTimeSec = 0f
-        evacuatedCount = 0
-        infectedCount = 0
-        collateralCount = 0
-        zombiesKilledDots = 0
-        zombiesKilledWaveDots = 0
-        lastOutcome = null
-        statusNotice = null
-        noticeTimer = 0f
-        flowRefreshTimer = 0f
+        budget = (sector.startingBudget * difficulty.startingBudgetScale).toInt()
+        phPoints = 2
+        phMaxEarned = 2
+        speedMultiplier = 1f
+        elapsedSeconds = 0f
+        civiliansInfected = 0
+        civiliansCollateral = 0
+        zombiesKilledTotal = 0
+        selectedBuildingId = -1
+        selectedVehicleId = -1
+        selectedStreetUnitId = -1
+        selectedGateId = -1
+        missionOutcome = null
+        unitKillsMap.clear()
 
-        rebuildFlow()
+        battleCooldowns.clear()
+        battleUsesRemaining.clear()
+        for (card in BattleCard.entries) {
+            battleCooldowns[card] = 0f
+            battleUsesRemaining[card] = card.maxUsesPerMatch
+        }
 
-        val desiredCivs = min(sector.baseCivilians, profile.maxCivilians)
-        var spawned = 0
-        var attempts = 0
-        while (spawned < desiredCivs && attempts < desiredCivs * 12) {
-            attempts++
-            val rx = 180f + rng.nextFloat() * (sector.worldSize - 360f)
-            val ry = 180f + rng.nextFloat() * (sector.worldSize - 360f)
-            if (!world.isWalkable(rx, ry)) continue
-            if (pool.spawn(EntityPool.STATE_CIVILIAN, rx, ry, 100f, maxAllowed = profile.maxAgents) != -1) {
-                spawned++
-            }
-        }
-        totalCivilians = spawned
-        recount()
-    }
-
-    fun clearSelection() {
-        selectedStructureId = null
-        selectedGateId = null
-        selectedVehicleId = null
-        selectedBuildingId = null
-    }
-
-    private fun rebuildFlow() {
-        val targets = ArrayList<Vec2>()
-        for (z in safeZones.zones) if (!z.fallen) targets.add(Vec2(z.centerX, z.centerY))
-        for (b in buildingRoles.buildings) {
-            if (b.isFunctional && b.role == BuildingRole.SHELTER) targets.add(Vec2(b.centerX, b.centerY))
-        }
-        if (targets.isEmpty()) targets.addAll(districts.flowTargets())
-        if (targets.isEmpty()) targets.add(sector.suggestedSafeCenter)
-        world.rebuildFlowFields(targets)
-    }
-
-    fun closePolygonSafeZone(vertices: List<Vec2>): Boolean {
-        if (vertices.size < 3) {
-            showNotice("Marca al menos 3 puntos para cerrar la zona", 2.2f)
-            return false
-        }
-        if (!safeZones.isValidPolygon(vertices, sector.worldSize)) {
-            showNotice("Polígono inválido (muy pequeño o fuera del mapa)", 2.2f)
-            return false
-        }
-        val enclosed = buildingRoles.countBuildingsInsidePolygon(vertices)
-        val cost = safeZones.calculateZoneCost(vertices, enclosed)
-        if (budget < cost) {
-            showNotice("Faltan $${cost - budget} (Perímetro + $enclosed edif. = $$cost)", 2.6f)
-            return false
-        }
-        budget -= cost
-        safeZones.addPolygonZone(vertices, enclosedBuildings = enclosed, addDefaultGate = true)
+        // Zona inicial pequeña alrededor del punto sugerido para arrancar limpio
+        val sc = sector.suggestedSafeCenter
+        val r = 215f
+        val initVerts = listOf(
+            Vec2(sc.x - r, sc.y - r),
+            Vec2(sc.x + r, sc.y - r),
+            Vec2(sc.x + r, sc.y + r),
+            Vec2(sc.x - r, sc.y + r)
+        )
+        safeZones.addPolygonZone(
+            vertices = initVerts,
+            enclosedBuildings = buildingRoles.countBuildingsInsidePolygon(initVerts),
+            paidCost = 0,
+            hpScale = hpBonusScale,
+            addDefaultGate = true
+        )
         buildingRoles.syncZoneCaptures(safeZones)
-        rebuildFlow()
-        showNotice("Zona segura cerrada: $enclosed edif. listos (-$$cost)", 2.4f)
-        onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-        return true
+
+        // Sembrar 700-1400 sobrevivientes visibles físicos (~14% residentes dentro de la zona inicial, ~86% por la ciudad)
+        val civTarget = sector.baseCivilians.coerceIn(700, qualityProfile.maxCivilians)
+        val initialInZoneTarget = (civTarget * 0.14f).toInt().coerceAtLeast(80)
+        var spawnedCivs = 0
+        var zoneAttempts = 0
+        while (spawnedCivs < initialInZoneTarget && zoneAttempts < initialInZoneTarget * 10) {
+            zoneAttempts++
+            val cx = (sc.x + (rng.nextFloat() - 0.5f) * 320f).coerceIn(80f, world.worldSize - 80f)
+            val cy = (sc.y + (rng.nextFloat() - 0.5f) * 320f).coerceIn(80f, world.worldSize - 80f)
+            if (!world.isWalkable(cx, cy) || !safeZones.isInsideAnySafeZone(cx, cy)) continue
+            if (pool.spawn(EntityPool.STATE_CIVILIAN, cx, cy, 45f, maxAllowed = qualityProfile.maxAgents) != -1) {
+                spawnedCivs++
+            }
+        }
+        var attempts = 0
+        while (spawnedCivs < civTarget && attempts < civTarget * 12) {
+            attempts++
+            val cx = (140f + rng.nextFloat() * (world.worldSize - 280f))
+            val cy = (140f + rng.nextFloat() * (world.worldSize - 280f))
+            if (!world.isWalkable(cx, cy)) continue
+            if (safeZones.isInsideAnySafeZone(cx, cy)) continue
+            if (pool.spawn(EntityPool.STATE_CIVILIAN, cx, cy, 45f, maxAllowed = qualityProfile.maxAgents) != -1) {
+                spawnedCivs++
+            }
+        }
+        civiliansInitialCount = spawnedCivs
+        rebuildFlowTargets()
+        showNotice("Planifica Zonas, Guarniciones y Minas · Pulsa LISTO cuando estés preparado", 5.5f)
     }
 
-    fun assignBuildingRole(buildingId: Int, role: BuildingRole): Boolean {
-        val b = buildingRoles.findById(buildingId) ?: return false
-        if (b.isDestroyed) {
-            showNotice("Edificio destruido: escombros", 2.0f)
-            return false
-        }
-        if (!b.isCaptured) {
-            showNotice("Encierra este edificio en una zona segura primero", 2.4f)
-            return false
-        }
-        if (b.role == role) return true
-        val existingCount = buildingRoles.buildings.count { it.role == role && role != BuildingRole.NONE }
-        val scaledCost = if (role == BuildingRole.NONE) 0 else role.cost + existingCount * 20
-        if (role != BuildingRole.NONE && budget < scaledCost) {
-            showNotice("Necesitas $$scaledCost para ${role.label}", 2.0f)
-            return false
-        }
-        if (role == BuildingRole.NONE) {
-            val refund = (b.role.cost * 0.5f).toInt()
-            budget += refund
-            for (i in 0 until pool.highWaterMark) {
-                if (pool.homeId[i] == -b.id && EntityPool.isFriendly(pool.state[i])) pool.despawn(i)
+    fun startFirstOrNextWave() {
+        when (phase) {
+            BattlePhase.PLANNING -> {
+                if (safeZones.zones.none { !it.fallen }) {
+                    showNotice("Construye al menos 1 Zona Segura antes de iniciar", 3f)
+                    return
+                }
+                draftVertices.clear()
+                draftCorridorPoints.clear()
+                horde.startWave(1)
+                phase = BattlePhase.ACTIVE
+                rebuildFlowTargets()
+                showNotice("¡NIVEL 1/${horde.totalWaves} EN CURSO! Protege a tus sobrevivientes", 3.5f)
             }
-            b.role = BuildingRole.NONE
-            showNotice("Rol liberado (+$$refund)", 1.6f)
-            return true
-        }
-        budget -= scaledCost
-        b.role = role
-        b.maxHp = role.maxHp
-        b.hp = role.maxHp
-        b.doorHp = b.doorMaxHp
-        b.doorBreached = false
-        b.timer = 0f
-        when (role) {
-            BuildingRole.SHELTER -> showNotice("Refugio Civil activo · capacidad ${b.shelterCapacity} civiles", 2.4f)
-            BuildingRole.RADIO_TOWER -> {
-                onSfx?.invoke(SfxEvent.RADIO_PING)
-                showNotice("Torre de Radio activa · atrae civiles en su anillo", 2.4f)
-            }
-            BuildingRole.SUPPLY_DEPOT -> {
-                onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-                showNotice("Depósito de Suministros activo · recarga munición y genera $", 2.6f)
+            BattlePhase.INTERMISSION -> {
+                draftVertices.clear()
+                draftCorridorPoints.clear()
+                val nextW = horde.currentWave + 1
+                horde.startWave(nextW)
+                phase = BattlePhase.ACTIVE
+                rebuildFlowTargets()
+                showNotice("¡NIVEL $nextW/${horde.totalWaves} DESATADO!", 3.5f)
             }
             else -> Unit
         }
-        spawnShockwave(b.centerX, b.centerY, if (role == BuildingRole.RADIO_TOWER) 320f else 150f, 3)
-        rebuildFlow()
-        return true
     }
 
-    fun placeGate(x: Float, y: Float): Boolean {
-        if (budget < SafeZoneManager.GATE_COST) {
-            showNotice("Necesitas $${SafeZoneManager.GATE_COST} para una puerta", 2.0f)
-            return false
-        }
-        val gate = safeZones.placeGateNear(x, y)
-        if (gate == null) {
-            showNotice("Toca un borde de muro de una zona segura activa", 2.0f)
-            return false
-        }
-        budget -= SafeZoneManager.GATE_COST
-        showNotice("Puerta pasiva instalada (civiles pasan libres)", 2.0f)
-        onSfx?.invoke(SfxEvent.GATE_TOGGLE)
-        return true
+    fun setQualityTier(tier: EffectiveQualityTier) {
+        qualityTier = tier
+        qualityProfile = QualityProfile.forTier(tier)
     }
 
-    fun deployTroop(type: TroopType, x: Float, y: Float): Boolean {
-        if (type.requiresActive && phase != BattlePhase.ACTIVE) {
-            showNotice("Inicia el asedio para lanzar ${type.label}", 2.0f)
-            return false
-        }
-        val cd = troopCooldowns[type] ?: 0f
-        if (cd > 0f) {
-            showNotice("En recarga (${cd.toInt()}s)", 1.5f)
-            return false
-        }
-        if (budget < type.cost) {
-            showNotice("Necesitas $${type.cost}", 1.8f)
-            return false
-        }
+    fun reportFps(fps: Int) { latestFps = fps }
 
-        val roofBldg = buildingRoles.findBuildingAt(x, y)
-        when (type) {
-            TroopType.PARATROOPERS -> {
-                vehiclesAir.launchAirMission(AirMissionKind.PARATROOPERS, x, y, sector.worldSize)
-                showNotice("Avión de paracaidistas en ruta")
-                onSfx?.invoke(SfxEvent.PARATROOP_DROP)
-            }
-            TroopType.ROOFTOP_SNIPER -> {
-                if (!world.canPlaceRooftop(x, y) || roofBldg == null) {
-                    showNotice("El Francotirador va sobre un edificio sano", 2.2f)
-                    return false
-                }
-                rooftopUnits.add(RooftopUnit(nextRoofId++, buildingId = roofBldg.id, isSniper = true, x = x, y = y))
-                onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-                showNotice("Francotirador apostado en azotea")
-            }
-            TroopType.POLICE -> {
-                if (world.canPlaceRooftop(x, y) && roofBldg != null) {
-                    rooftopUnits.add(RooftopUnit(nextRoofId++, buildingId = roofBldg.id, isSniper = false, x = x, y = y))
-                    showNotice("Policía en azotea desplegado")
-                } else if (world.canPlaceGround(x, y)) {
-                    pool.spawn(EntityPool.STATE_POLICE, x, y, 130f, maxAllowed = profile.maxAgents)
-                    showNotice("Policía desplegado en calle")
-                } else {
-                    showNotice("No se puede desplegar en agua", 1.8f)
-                    return false
-                }
-                onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-            }
-            TroopType.SOLDIER -> {
-                if (world.canPlaceRooftop(x, y) && roofBldg != null) {
-                    rooftopUnits.add(RooftopUnit(nextRoofId++, buildingId = roofBldg.id, isSniper = false, isSoldier = true, x = x, y = y))
-                    showNotice("Soldado desplegado en azotea (defiende puerta)")
-                } else if (world.canPlaceGround(x, y)) {
-                    pool.spawn(EntityPool.STATE_SOLDIER, x, y, 175f, maxAllowed = profile.maxAgents)
-                    showNotice("Soldado desplegado en calle")
-                } else {
-                    showNotice("No se puede desplegar en agua", 1.8f)
-                    return false
-                }
-                onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-            }
+    fun setSpeedMultiplier(mult: Float) {
+        speedMultiplier = when {
+            mult <= 0.6f -> 0.5f
+            mult <= 1.2f -> 1f
+            mult <= 2.5f -> 2f
+            else -> 4f
         }
-        budget -= type.cost
-        if (type.cooldownSec > 0f) troopCooldowns[type] = type.cooldownSec
-        return true
-    }
-
-    fun placeStructure(type: StructureType, x: Float, y: Float): Boolean {
-        if (budget < type.cost) {
-            showNotice("Presupuesto insuficiente ($$budget / $${type.cost})", 1.8f)
-            return false
-        }
-        if (!world.canPlaceGround(x, y)) {
-            showNotice("Las defensas van en calles/plazas (toca edificios para roles)", 2.2f)
-            return false
-        }
-        if (structures.any { hypot(it.x - x, it.y - y) < 36f }) {
-            showNotice("Demasiado cerca de otra defensa", 1.6f)
-            return false
-        }
-        val s = PlacedStructure(nextStructId++, type, x, y, type.maxHp, type.maxHp)
-        structures.add(s)
-        budget -= type.cost
-        clearSelection()
-        selectedStructureId = s.id
-        spawnShockwave(x, y, 75f, 3)
-        onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-        return true
-    }
-
-    fun deployForce(force: ForceType, x: Float, y: Float): Boolean {
-        if (force.requiresActive && phase != BattlePhase.ACTIVE) {
-            showNotice("Inicia el asedio para usar ${force.label}", 2.0f)
-            return false
-        }
-        val cd = forceCooldowns[force] ?: 0f
-        if (cd > 0f) {
-            showNotice("En recarga (${cd.toInt()}s)", 1.5f)
-            return false
-        }
-        if (budget < force.cost) {
-            showNotice("Necesitas $${force.cost}", 1.8f)
-            return false
-        }
-        when (force) {
-            ForceType.EVAC_BUS -> {
-                if (!world.canPlaceGround(x, y)) {
-                    showNotice("El autobús solo puede desplegarse en calles", 2.0f)
-                    return false
-                }
-                val v = vehiclesAir.spawnVehicle(VehicleKind.EVAC_BUS, x, y)
-                clearSelection(); selectedVehicleId = v.id
-                showNotice("Autobús de evacuación activo (cap. 30)")
-                onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-            }
-            ForceType.TANK -> {
-                if (!world.canPlaceGround(x, y)) {
-                    showNotice("El tanque solo puede desplegarse en calle", 2.0f)
-                    return false
-                }
-                val v = vehiclesAir.spawnVehicle(VehicleKind.TANK, x, y)
-                clearSelection(); selectedVehicleId = v.id
-                showNotice("Tanque listo · dispara y derrumba edificios")
-                onSfx?.invoke(SfxEvent.BUILD_CONFIRM)
-            }
-            ForceType.BATTLESHIP -> {
-                val wp = world.findNearestNavigableWater(x, y)
-                if (wp == null) {
-                    showNotice("El acorazado solo puede desplegarse en agua", 2.2f)
-                    return false
-                }
-                val v = vehiclesAir.spawnVehicle(VehicleKind.BATTLESHIP, wp.x, wp.y)
-                clearSelection(); selectedVehicleId = v.id
-                showNotice("Acorazado naval en posición")
-                onSfx?.invoke(SfxEvent.CANNON_FIRE)
-            }
-            ForceType.GUNSHIP -> {
-                if (!vehiclesAir.launchGunship(x, y)) return false
-                showNotice("Gunship orbital desplegado (14s)")
-                onSfx?.invoke(SfxEvent.RADIO_PING)
-            }
-            ForceType.AIRSTRIKE -> {
-                vehiclesAir.launchAirMission(AirMissionKind.AIRSTRIKE, x, y, sector.worldSize)
-                showNotice("¡Bombardero en curso!")
-                onSfx?.invoke(SfxEvent.ALARM_OUTBREAK)
-            }
-            ForceType.CARPET_BOMB -> {
-                vehiclesAir.launchAirMission(AirMissionKind.CARPET_BOMB, x, y, sector.worldSize)
-                showNotice("¡SATURACIÓN PESADA EN CAMINO! Demolición de área")
-                onSfx?.invoke(SfxEvent.ALARM_OUTBREAK)
-            }
-        }
-        budget -= force.cost
-        forceCooldowns[force] = force.cooldownSec
-        return true
-    }
-
-    fun startOperation() {
-        if (phase != BattlePhase.PLANNING) return
-        phase = BattlePhase.ACTIVE
-        zombiesKilledWaveDots = 0
-        rebuildFlow()
-        val realWaveCount = horde.startWave(1)
-        val secName = districts.currentDistrictObjective()?.name ?: sector.name
-        showNotice("¡${secName.uppercase()}! Horda entrante: $realWaveCount infectados", 3.4f)
-        onSfx?.invoke(SfxEvent.ALARM_OUTBREAK)
-    }
-
-    fun skipIntermissionNow() {
-        startNextZoneNow()
-    }
-
-    /** Arranca manualmente la siguiente zona/oleada cuando el jugador pulsa LISTO · INICIAR ZONA. */
-    fun startNextZoneNow() {
-        if (phase != BattlePhase.INTERMISSION) return
-        phase = BattlePhase.ACTIVE
-        zombiesKilledWaveDots = 0
-        rebuildFlow()
-        val realWaveCount = horde.startWave(horde.currentWave + 1)
-        val secName = districts.currentDistrictObjective()?.name ?: "Sector ${horde.currentWave}"
-        showNotice("¡ZONA ${horde.currentWave} · $secName! Horda: $realWaveCount infectados", 3.4f)
-        onSfx?.invoke(SfxEvent.ALARM_OUTBREAK)
     }
 
     fun togglePause() {
@@ -531,822 +248,685 @@ class SimulationEngine(
         }
     }
 
-    fun pauseIfActive() {
-        if (phase == BattlePhase.ACTIVE) phase = BattlePhase.PAUSED
-    }
-
-    fun cycleSpeed() {
-        speedMultiplier = when (speedMultiplier) {
-            1 -> 2
-            2 -> 3
-            else -> 1
+    fun addDraftVertex(wx: Float, wy: Float): Boolean {
+        if (phase != BattlePhase.PLANNING && phase != BattlePhase.INTERMISSION) {
+            showNotice("Solo puedes trazar zonas nuevas antes de iniciar el nivel", 2.4f)
+            return false
         }
-    }
-
-    fun trySelectOrCommandAt(x: Float, y: Float): Boolean {
-        selectedVehicleId?.let { vid ->
-            val v = vehiclesAir.vehicles.firstOrNull { it.id == vid }
-            val hitOtherVeh = vehiclesAir.selectVehicleAt(x, y)
-            if (v != null && hitOtherVeh == null && (v.kind == VehicleKind.TANK || v.kind == VehicleKind.BATTLESHIP)) {
-                val ok = if (v.kind == VehicleKind.BATTLESHIP) world.isNavigableWater(x, y) else world.isWalkable(x, y)
-                if (ok) {
-                    v.targetX = x; v.targetY = y
-                    spawnShockwave(x, y, 50f, 3)
-                    onSfx?.invoke(SfxEvent.RADIO_PING)
-                    return true
-                }
-            }
+        val clamped = Vec2(wx.coerceIn(40f, world.worldSize - 40f), wy.coerceIn(40f, world.worldSize - 40f))
+        if (draftVertices.size >= 3 && hypot(clamped.x - draftVertices[0].x, clamped.y - draftVertices[0].y) < 75f) {
+            return commitDraftZone()
         }
-        val veh = vehiclesAir.selectVehicleAt(x, y, 48f)
-        if (veh != null) {
-            clearSelection(); selectedVehicleId = veh.id
+        if (draftVertices.isEmpty() || hypot(clamped.x - draftVertices.last().x, clamped.y - draftVertices.last().y) >= 48f) {
+            draftVertices.add(clamped)
             return true
         }
-        val st = structures.minByOrNull { hypot(it.x - x, it.y - y) }
-        if (st != null && hypot(st.x - x, st.y - y) <= 44f) {
-            clearSelection(); selectedStructureId = st.id
-            return true
-        }
-        val bldg = buildingRoles.findBuildingAt(x, y)
-        if (bldg != null) {
-            clearSelection(); selectedBuildingId = bldg.id
-            if (!bldg.isCaptured) {
-                showNotice("Encierra este edificio en una zona segura para asignarle rol", 2.4f)
-            }
-            return true
-        }
-        clearSelection()
         return false
     }
 
-    fun sellSelected(): Boolean {
-        val sid = selectedStructureId ?: return false
-        val idx = structures.indexOfFirst { it.id == sid }
-        if (idx == -1) return false
-        val s = structures.removeAt(idx)
-        val refund = if (phase == BattlePhase.PLANNING) s.type.cost else (s.type.cost * 0.6f).toInt()
-        budget += refund
-        clearSelection()
-        showNotice("Retirado (+$$refund)", 1.5f)
+    fun undoLastDraftVertex() {
+        if (draftVertices.isNotEmpty()) draftVertices.removeAt(draftVertices.lastIndex)
+    }
+
+    fun clearDraftZone() { draftVertices.clear() }
+
+    fun commitDraftZone(): Boolean {
+        if (draftVertices.size < 3) return false
+        if (safeZones.zones.count { !it.fallen } >= maxSafeZonesLimit) {
+            showNotice("Límite de $maxSafeZonesLimit zonas seguras alcanzado", 2.6f)
+            return false
+        }
+        if (!safeZones.isValidPolygon(draftVertices, world.worldSize)) {
+            showNotice("Polígono inválido o muy pequeño", 2.4f)
+            return false
+        }
+        val enclosed = buildingRoles.countBuildingsInsidePolygon(draftVertices)
+        val cost = safeZones.calculateZoneCost(draftVertices, enclosed)
+        if (!safeZones.canFitNewZone(draftVertices, world.worldSize, maxSafeZonesLimit, maxCoverageRatioLimit)) {
+            showNotice("Supera el límite de cobertura (${(maxCoverageRatioLimit * 100).toInt()}%)", 2.8f)
+            return false
+        }
+        if (budget < cost) {
+            showNotice("Faltan $${cost - budget} para cerrar esta zona", 2.4f)
+            return false
+        }
+        budget -= cost
+        safeZones.addPolygonZone(draftVertices, enclosed, paidCost = cost, hpScale = hpBonusScale, addDefaultGate = true)
+        draftVertices.clear()
+        buildingRoles.syncZoneCaptures(safeZones)
+        rebuildFlowTargets()
+        showNotice("Zona segura creada (-$$cost)", 2.2f)
         return true
     }
 
-    fun countCiviliansInRadius(x: Float, y: Float, radius: Float): Int {
-        var count = 0; val r2 = radius * radius
-        for (i in 0 until pool.highWaterMark) {
-            if (pool.state[i] == EntityPool.STATE_CIVILIAN) {
-                val dx = pool.x[i] - x; val dy = pool.y[i] - y
-                if (dx * dx + dy * dy <= r2) count++
+    fun placeManualWallSegment(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
+        if (hypot(x2 - x1, y2 - y1) < 35f) return false
+        if (budget < SafeZoneManager.MANUAL_WALL_COST) {
+            showNotice("Necesitas $${SafeZoneManager.MANUAL_WALL_COST} para muro", 2f)
+            return false
+        }
+        budget -= SafeZoneManager.MANUAL_WALL_COST
+        safeZones.addManualWall(x1, y1, x2, y2, hpScale = hpBonusScale)
+        showNotice("Muro táctico construido (-$${SafeZoneManager.MANUAL_WALL_COST})", 1.8f)
+        return true
+    }
+
+    fun placeGateAt(wx: Float, wy: Float): Boolean {
+        if (budget < SafeZoneManager.GATE_COST) {
+            showNotice("Necesitas $${SafeZoneManager.GATE_COST} para abrir una puerta", 2f)
+            return false
+        }
+        val gate = safeZones.placeGateNear(wx, wy, hpScale = hpBonusScale) ?: run {
+            showNotice("Toca sobre un muro existente para abrir puerta", 2.2f)
+            return false
+        }
+        budget -= SafeZoneManager.GATE_COST
+        selectedGateId = gate.id
+        showNotice("Puerta instalada (-$${SafeZoneManager.GATE_COST})", 2f)
+        return true
+    }
+
+    fun addCorridorPath(points: List<Vec2>): Boolean {
+        if (points.size < 2) return false
+        safeZones.addCorridor(points)
+        showNotice("Corredor de evacuación trazado", 2f)
+        return true
+    }
+
+    fun addWaitPoint(wx: Float, wy: Float): Boolean {
+        val pos = world.findNearestWalkable(wx, wy)
+        safeZones.addWaitPoint(pos.x, pos.y)
+        showNotice("Punto de Espera [E] colocado", 2f)
+        return true
+    }
+
+    fun refundAllInPlanning(): Boolean {
+        if (phase != BattlePhase.PLANNING && phase != BattlePhase.INTERMISSION) {
+            showNotice("Solo puedes reembolsar todo en Planificación", 2.2f)
+            return false
+        }
+        var total = safeZones.refundAllZonesAndWalls() + buildingRoles.refundAllAssignments()
+        total += hazards.mines.sumOf { it.card.cost }
+        total += hazards.streetUnits.sumOf { it.investedCost }
+        hazards.mines.clear()
+        hazards.streetUnits.clear()
+        for (v in vehicles.vehicles) {
+            total += when (v.kind) {
+                VehicleKind.TANK -> EquipmentCard.TANK.cost
+                VehicleKind.BATTLESHIP -> EquipmentCard.BATTLESHIP.cost
+                else -> 0
             }
         }
-        return count
+        vehicles.vehicles.clear()
+        budget += total
+        selectedBuildingId = -1; selectedVehicleId = -1; selectedStreetUnitId = -1
+        buildingRoles.syncZoneCaptures(safeZones)
+        showNotice("Reembolso completo: +$$total disponibles", 2.8f)
+        return true
     }
 
-    private fun gatherRevealPoints(): List<Pair<Vec2, Float>> {
-        val pts = ArrayList<Pair<Vec2, Float>>()
-        for (z in safeZones.zones) if (!z.fallen) pts.add(Vec2(z.centerX, z.centerY) to 580f)
-        for (b in buildingRoles.buildings) {
-            if (b.isFunctional) pts.add(Vec2(b.centerX, b.centerY) to if (b.role == BuildingRole.RADIO_TOWER) b.role.range else 420f)
+    fun deployEquipment(card: EquipmentCard, wx: Float, wy: Float): Boolean {
+        if (phase == BattlePhase.VICTORY || phase == BattlePhase.DEFEAT) return false
+        return if (card.isBuildingUnit) {
+            val b = buildingRoles.findBuildingAt(wx, wy) ?: run {
+                showNotice("Toca un edificio intacto para colocar ${card.title}", 2f)
+                return false
+            }
+            if (b.assignedCard == card) {
+                // Si ya tiene esta unidad en click directo, intentar mejorarla
+                return upgradeBuilding(b.id)
+            }
+            if (b.assignedCard != null) {
+                showNotice("Edificio ocupado por ${b.assignedCard?.title}", 2f)
+                return false
+            }
+            val cost = b.placementCostFor(card)
+            if (budget < cost) {
+                showNotice("Faltan $${cost - budget} para ${card.title}", 2f)
+                return false
+            }
+            budget -= cost
+            buildingRoles.assignCard(b, card, cost, hpScale = hpBonusScale)
+            selectedBuildingId = b.id; selectedVehicleId = -1; selectedStreetUnitId = -1
+            showNotice("${card.title} NV1 desplegado (-$$cost)", 2f)
+            true
+        } else {
+            if (budget < card.cost) {
+                showNotice("Faltan $${card.cost - budget} para ${card.title}", 2f)
+                return false
+            }
+            when {
+                card.waterOnly -> {
+                    val waterPt = world.findNearestNavigableWater(wx, wy) ?: run {
+                        showNotice("${card.title} solo puede desplegarse en agua navegable", 2.2f)
+                        return false
+                    }
+                    budget -= card.cost
+                    val v = vehicles.spawnVehicle(VehicleKind.BATTLESHIP, waterPt.x, waterPt.y, hpScale = hpBonusScale)
+                    selectedVehicleId = v.id; selectedBuildingId = -1; selectedStreetUnitId = -1
+                    showNotice("${card.title} desplegado en río (-$${card.cost})", 2f)
+                    true
+                }
+                card == EquipmentCard.TANK -> {
+                    if (!world.isWalkable(wx, wy)) {
+                        showNotice("Coloca el Tanque sobre calle o puente transitable", 2f)
+                        return false
+                    }
+                    budget -= card.cost
+                    val v = vehicles.spawnVehicle(VehicleKind.TANK, wx, wy, hpScale = hpBonusScale)
+                    selectedVehicleId = v.id; selectedBuildingId = -1; selectedStreetUnitId = -1
+                    showNotice("Tanque desplegado (-$${card.cost})", 2f)
+                    true
+                }
+                card == EquipmentCard.MINEFIELD || card == EquipmentCard.CHEM_MINE -> {
+                    if (!world.isWalkable(wx, wy)) return false
+                    if (hazards.mines.any { hypot(it.x - wx, it.y - wy) < 36f }) return false
+                    budget -= card.cost
+                    hazards.addMine(card, wx, wy)
+                    showNotice("${card.shortLabel} sembrada (-$${card.cost})", 1.4f)
+                    true
+                }
+                else -> { // BARRIER / HOWITZER
+                    if (!world.isWalkable(wx, wy)) {
+                        showNotice("Coloca ${card.title} sobre una calle libre", 2f)
+                        return false
+                    }
+                    budget -= card.cost
+                    val su = hazards.addStreetUnit(card, wx, wy, hpScale = hpBonusScale)
+                    selectedStreetUnitId = su.id; selectedBuildingId = -1; selectedVehicleId = -1
+                    showNotice("${card.title} colocado (-$${card.cost})", 1.8f)
+                    true
+                }
+            }
         }
-        for (v in vehiclesAir.vehicles) pts.add(Vec2(v.x, v.y) to 420f)
-        return pts
     }
 
-    fun step(rawDt: Float) {
+    fun upgradeBuilding(buildingId: Int): Boolean {
+        val b = buildingRoles.findById(buildingId) ?: return false
+        val card = b.assignedCard ?: return false
+        if (b.upgradeLevel >= 3) {
+            showNotice("${card.title} ya está en Nivel Máximo (NV3)", 2f)
+            return false
+        }
+        val cost = b.nextUpgradeCost()
+        if (budget < cost) {
+            showNotice("Necesitas $$cost para mejorar a NV${b.upgradeLevel + 1}", 2f)
+            return false
+        }
+        val desc = b.nextUpgradeDescription()
+        budget -= cost
+        buildingRoles.upgradeBuilding(b, cost, hpScale = hpBonusScale)
+        showNotice(desc ?: "${card.title} mejorado a NV${b.upgradeLevel}", 2.6f)
+        return true
+    }
+
+    fun refundSelectedEntity(): Boolean {
+        if (selectedBuildingId != -1) {
+            val b = buildingRoles.findById(selectedBuildingId) ?: return false
+            val refund = buildingRoles.refundBuilding(b)
+            if (refund > 0) {
+                budget += refund
+                showNotice("Edificio despejado (+$$refund)", 2f)
+                return true
+            }
+        }
+        if (selectedStreetUnitId != -1) {
+            val u = hazards.streetUnits.firstOrNull { it.id == selectedStreetUnitId } ?: return false
+            val refund = (u.investedCost * 0.75f).roundToInt()
+            hazards.streetUnits.remove(u)
+            budget += refund
+            selectedStreetUnitId = -1
+            showNotice("Unidad vendida (+$$refund)", 2f)
+            return true
+        }
+        return false
+    }
+
+    fun castBattleAbility(card: BattleCard, wx: Float, wy: Float, dirX: Float = 1f, dirY: Float = 0f): Boolean {
+        if (phase != BattlePhase.ACTIVE && phase != BattlePhase.PLANNING && phase != BattlePhase.INTERMISSION) return false
+        if (phPoints < card.phCost) {
+            showNotice("Necesitas ${card.phCost} PH para ${card.title}", 2.2f)
+            return false
+        }
+        val uses = battleUsesRemaining[card] ?: 0
+        if (uses <= 0) {
+            showNotice("Sin cargas restantes de ${card.title} en esta ciudad", 2.2f)
+            return false
+        }
+        val cd = battleCooldowns[card] ?: 0f
+        if (cd > 0f) {
+            showNotice("${card.title} recargando (${cd.toInt()}s)", 2f)
+            return false
+        }
+
+        phPoints -= card.phCost
+        battleUsesRemaining[card] = uses - 1
+        battleCooldowns[card] = card.cooldownSec * airDelayScale
+
+        val delay = card.arrivalDelaySec * airDelayScale
+        if (delay > 0.25f) {
+            hazards.addPendingCall(card, wx, wy, dirX, dirY, delay)
+            showNotice("${card.title}: llega en ${String.format("%.1f", delay)}s", 2.4f)
+            return true
+        }
+        executeBattleCardImmediate(card, wx, wy, dirX, dirY)
+        return true
+    }
+
+    private fun executeBattleCardImmediate(card: BattleCard, wx: Float, wy: Float, dirX: Float, dirY: Float) {
+        when (card) {
+            BattleCard.PARATROOPERS -> {
+                var dropped = 0
+                for (k in 0 until 6) {
+                    val ang = (k / 6f) * 6.2831855f
+                    val p = world.findNearestWalkable(wx + cos(ang) * 48f, wy + sin(ang) * 48f)
+                    if (pool.spawn(EntityPool.STATE_PARATROOPER, p.x, p.y, 130f, dropAlt = 110f, maxAllowed = qualityProfile.maxAgents) != -1) {
+                        dropped++
+                    }
+                }
+                showNotice("$dropped paracaidistas en tierra", 2f)
+            }
+            BattleCard.AIRSTRIKE_B52 -> {
+                vehicles.launchAirMission(AirMissionKind.B52_CARPET, wx, wy, dirX, dirY, world.worldSize)
+                showNotice("B-52 en aproximación · bombardeo en alfombra", 2.6f)
+            }
+            BattleCard.AC130_GUNSHIP -> {
+                vehicles.launchAirMission(AirMissionKind.AC130_PASS, wx, wy, dirX, dirY, world.worldSize)
+                showNotice("AC-130 abriendo fuego seguro (12 ráfagas)", 2.6f)
+            }
+            BattleCard.HELI_HUNTER -> {
+                vehicles.launchHeliHunter(wx, wy)
+                showNotice("Helicóptero cazador patrullando la ciudad", 2.4f)
+            }
+            BattleCard.GAS_BOMB -> {
+                hazards.addGasCloud(wx, wy, card.radius, 18f, 34f)
+                hazards.spawnExplosionVisual(wx, wy, card.radius * 0.7f, card.colorHex, qualityProfile.maxParticles)
+                showNotice("Nube tóxica de Gas desplegada", 2f)
+            }
+            BattleCard.NAPALM_STRIKE -> {
+                vehicles.launchAirMission(AirMissionKind.NAPALM_PASS, wx, wy, dirX, dirY, world.worldSize)
+                showNotice("Franja incendiaria de Napalm", 2f)
+            }
+            BattleCard.CALL_TO_ARMS -> {
+                var armed = 0
+                pool.queryCivilians(wx, wy, card.radius) { cIdx ->
+                    if (armed < 12 && pool.state[cIdx] == EntityPool.STATE_CIVILIAN) {
+                        pool.state[cIdx] = EntityPool.STATE_POLICE
+                        pool.hp[cIdx] = 95f
+                        pool.ammo[cIdx] = 24f
+                        pool.maxAmmo[cIdx] = 24f
+                        armed++
+                    }
+                }
+                showNotice("$armed civiles armados en defensa activa", 2.2f)
+            }
+            BattleCard.APC_ARMORED -> {
+                val p = world.findNearestWalkable(wx, wy)
+                val v = vehicles.spawnVehicle(VehicleKind.APC, p.x, p.y, hpScale = hpBonusScale)
+                selectedVehicleId = v.id
+                showNotice("Blindado APC (4 MG) desplegado", 2.2f)
+            }
+            BattleCard.CONTROLLED_DEMO -> {
+                val br = world.findBridgeAt(wx, wy)
+                if (br != null && !br.destroyed) {
+                    world.destroyBridge(br)
+                    rebuildFlowTargets()
+                    onDetonateExplosion(br.x, br.y, 130f, 320f, card.title, card.colorHex, canDamageBuildings = false, leavesFire = false)
+                    showNotice("Puente demolido · ruta terrestre cortada", 2.4f)
+                } else {
+                    onDetonateExplosion(wx, wy, card.radius, 520f, card.title, card.colorHex, canDamageBuildings = true, leavesFire = false)
+                    showNotice("Demolición controlada detonada", 2f)
+                }
+            }
+            BattleCard.RALLY -> {
+                var boosted = 0
+                for (b in buildingRoles.buildings) {
+                    if (b.isOccupied && hypot(b.centerX - wx, b.centerY - wy) <= card.radius) {
+                        b.rallyBuffTimer = 12f; boosted++
+                    }
+                }
+                for (v in vehicles.vehicles) {
+                    if (hypot(v.x - wx, v.y - wy) <= card.radius) { v.rallyBuffTimer = 12f; boosted++ }
+                }
+                for (u in hazards.streetUnits) {
+                    if (hypot(u.x - wx, u.y - wy) <= card.radius) { u.rallyBuffTimer = 12f; boosted++ }
+                }
+                hazards.spawnExplosionVisual(wx, wy, card.radius * 0.45f, card.colorHex, qualityProfile.maxParticles)
+                showNotice("¡Arenga! $boosted unidades con cadencia aumentada", 2.2f)
+            }
+            BattleCard.SEARCH_DESTROY -> {
+                val b = buildingRoles.findBuildingAt(wx, wy)
+                val sx = b?.centerX ?: wx
+                val sy = b?.centerY ?: wy
+                if (b != null && b.assignedCard == EquipmentCard.GARRISON) {
+                    b.assignedCard = null
+                }
+                var sent = 0
+                for (k in 0 until 5) {
+                    val ang = (k / 5f) * 6.2831855f
+                    val p = world.findNearestWalkable(sx + cos(ang) * 42f, sy + sin(ang) * 42f)
+                    if (pool.spawn(EntityPool.STATE_POLICE, p.x, p.y, 110f, maxAllowed = qualityProfile.maxAgents) != -1) {
+                        sent++
+                    }
+                }
+                showNotice("Buscar y Destruir: $sent policías cazando", 2f)
+            }
+            BattleCard.SAFETY_BUS -> {
+                val p = world.findNearestWalkable(wx, wy)
+                val v = vehicles.spawnVehicle(VehicleKind.SAFETY_BUS, p.x, p.y, hpScale = hpBonusScale)
+                selectedVehicleId = v.id
+                showNotice("Autobús Seguro rescatando sobrevivientes", 2.2f)
+            }
+            BattleCard.CRUISE_MISSILE -> {
+                onDetonateExplosion(wx, wy, card.radius, 740f, card.title, card.colorHex, canDamageBuildings = true, leavesFire = true)
+                showNotice("¡Impacto de Misil de Crucero!", 2.2f)
+            }
+            BattleCard.THE_CURE -> {
+                var cured = 0
+                pool.queryZombies(wx, wy, card.radius) { zIdx ->
+                    if (cured < 45 && EntityPool.isZombie(pool.state[zIdx]) &&
+                        hypot(pool.x[zIdx] - wx, pool.y[zIdx] - wy) <= card.radius
+                    ) {
+                        pool.state[zIdx] = EntityPool.STATE_CIVILIAN
+                        pool.hp[zIdx] = 50f
+                        cured++
+                    }
+                }
+                hazards.spawnExplosionVisual(wx, wy, card.radius * 0.65f, card.colorHex, qualityProfile.maxParticles)
+                showNotice("La Cura salvó a $cured infectados (vuelven a ser civiles)", 2.6f)
+            }
+            BattleCard.THERMOBARIC_NUKE -> {
+                onDetonateExplosion(wx, wy, card.radius, 1200f, card.title, card.colorHex, canDamageBuildings = true, leavesFire = true)
+                showNotice("¡DETONACIÓN TERMOBÁRICA!", 2.8f)
+            }
+        }
+    }
+
+    fun selectAt(wx: Float, wy: Float) {
+        selectedVehicleId = -1; selectedBuildingId = -1; selectedStreetUnitId = -1; selectedGateId = -1
+        vehicles.selectVehicleAt(wx, wy)?.let { selectedVehicleId = it.id; return }
+        hazards.selectStreetUnitAt(wx, wy)?.let { selectedStreetUnitId = it.id; return }
+        buildingRoles.findBuildingAt(wx, wy)?.let { selectedBuildingId = it.id; return }
+        safeZones.gates.firstOrNull { it.hp > 0f && hypot(it.x - wx, it.y - wy) < 42f }?.let { selectedGateId = it.id }
+    }
+
+    fun step(realDt: Float) {
         if (noticeTimer > 0f) {
-            noticeTimer -= rawDt
+            noticeTimer -= realDt
             if (noticeTimer <= 0f) statusNotice = null
         }
-        val dt = rawDt.coerceAtMost(0.05f) * speedMultiplier
-        updateFx(dt)
+        for (card in BattleCard.entries) {
+            val c = battleCooldowns[card] ?: 0f
+            if (c > 0f) battleCooldowns[card] = max(0f, c - realDt)
+        }
+        if (phase != BattlePhase.ACTIVE) return
 
-        if (phase != BattlePhase.ACTIVE) {
-            // En PLANNING e INTERMISSION NO corre temporizador: el jugador construye y recarga con calma
-            recount()
-            return
+        val simDt = (realDt * speedMultiplier).coerceIn(0.001f, 0.14f)
+        elapsedSeconds += simDt
+        tracers.clear()
+
+        flowRebuildTimer -= simDt
+        if (flowRebuildTimer <= 0f || world.terrainDirty) {
+            flowRebuildTimer = 1.6f
+            rebuildFlowTargets()
         }
 
-        simTimeSec += dt
-        for (k in forceCooldowns.keys.toList()) {
-            val v = (forceCooldowns[k] ?: 0f) - dt
-            if (v <= 0f) forceCooldowns.remove(k) else forceCooldowns[k] = v
-        }
-        for (k in troopCooldowns.keys.toList()) {
-            val v = (troopCooldowns[k] ?: 0f) - dt
-            if (v <= 0f) troopCooldowns.remove(k) else troopCooldowns[k] = v
-        }
-
-        flowRefreshTimer += dt
-        if (flowRefreshTimer >= 1.2f || world.terrainDirty) {
-            flowRefreshTimer = 0f
-            rebuildFlow()
-        }
-
-        horde.stepSpawning(dt, world, pool, profile, aliveZombies)
         pool.rebuildGrids()
 
-        updateAgents(dt)
-        updateFunctionalBuildings(dt)
-        updateRooftopUnits(dt)
-        updateStructures(dt)
+        val aliveZombies = countAliveZombies()
+        horde.stepSpawning(simDt, world, pool, qualityProfile, aliveZombies)
 
-        val fallen = safeZones.stepZoneCollapse(dt, pool)
-        if (fallen.isNotEmpty()) {
-            buildingRoles.syncZoneCaptures(safeZones)
-            rebuildFlow()
-            showNotice("¡ALERTA! Una zona segura fue arrasada por la horda", 3.4f)
-            onSfx?.invoke(SfxEvent.EXPLOSION)
-        }
-
-        vehiclesAir.stepVehicles(
-            dt = dt, world = world, zones = safeZones, buildings = buildingRoles, pool = pool,
-            onFireShell = { veh, tx, ty, radius, dmg ->
-                val structDmg = if (veh.kind == VehicleKind.BATTLESHIP) 260f else 175f
-                launchShell(veh.x, veh.y, tx, ty, radius, dmg, false, if (veh.kind == VehicleKind.BATTLESHIP) 1.05f else 0.52f, structDmg)
-                onSfx?.invoke(SfxEvent.CANNON_FIRE)
-            },
-            onCrushZombie = { zIdx, veh ->
-                if (EntityPool.isZombie(pool.state[zIdx])) {
-                    pool.despawn(zIdx)
-                    registerZombieKill(veh.x, veh.y)
-                    veh.kills++
-                }
-            },
-            onUnloadCivilians = { count ->
-                evacuatedCount += count
-                budget += (count * 6f * (1f + (cityScale - 1f) * 0.25f)).toInt()
-                showNotice("Autobús evacuó $count civiles", 2.2f)
-                onSfx?.invoke(SfxEvent.SUPPLY_INCOME)
-            }
-        )
-        vehiclesAir.stepAir(
-            dt = dt, pool = pool,
-            onGunshipShot = { gx, gy, zIdx ->
-                addTracer(gx, gy, pool.x[zIdx], pool.y[zIdx], false)
-                damageZombie(zIdx, 68f, null)
-                onSfx?.invoke(SfxEvent.TURRET_SHOT)
-            },
-            onDropParatroopers = { tx, ty ->
-                repeat(5) {
-                    val a = rng.nextFloat() * 6.2831855f
-                    val p = world.findNearestWalkable(tx + cos(a) * 52f, ty + sin(a) * 52f)
-                    pool.spawn(EntityPool.STATE_PARATROOPER, p.x, p.y, 175f, dropAlt = 1.0f, maxAllowed = profile.maxAgents)
-                }
-                showNotice("Paracaidistas desplegados en tierra", 2.0f)
-                onSfx?.invoke(SfxEvent.PARATROOP_DROP)
-            },
-            onDropAirstrike = { tx, ty ->
-                detonate(tx, ty, ForceType.AIRSTRIKE.radius, 440f, isAirstrike = true, structuralDmg = 340f)
-            },
-            onCarpetBombImpact = { tx, ty ->
-                detonate(tx, ty, ForceType.CARPET_BOMB.radius, 520f, isAirstrike = true, structuralDmg = 460f)
-            }
-        )
-        updateShells(dt)
-
-        horde.updateFogDetection(dt, pool, gatherRevealPoints()) { origin ->
-            showNotice("¡RADAR! Horda detectada en el perímetro", 2.4f)
-            onSfx?.invoke(SfxEvent.RADIO_PING)
-            spawnShockwave(origin.x, origin.y, 210f, 1)
-        }
-
-        recount()
-        checkEndConditions()
-    }
-
-    private fun registerZombieKill(px: Float, py: Float, ownerStructId: Int? = null) {
-        zombiesKilledDots++
-        zombiesKilledWaveDots++
-        horde.totalRealEliminated = (horde.totalRealEliminated + horde.swarmWeight).coerceAtMost(horde.totalCityHordeTarget)
-        budget += rewardPerDot()
-        if (ownerStructId != null) structures.firstOrNull { it.id == ownerStructId }?.let { it.kills++ }
-        spawnBurst(px, py, 3, 2)
-    }
-
-    private fun updateAgents(dt: Float) {
-        val radios = buildingRoles.buildings.filter { it.isFunctional && it.role == BuildingRole.RADIO_TOWER }
-        val shelters = buildingRoles.buildings.filter { it.isFunctional && it.role == BuildingRole.SHELTER && it.shelteredCivilians < it.shelterCapacity }
-
-        for (i in 0 until pool.highWaterMark) {
-            val st = pool.state[i]
-            if (st == EntityPool.STATE_EMPTY) continue
-            if (st == EntityPool.STATE_PARATROOPER && pool.parachuteAlt[i] > 0f) {
-                pool.parachuteAlt[i] = max(0f, pool.parachuteAlt[i] - dt * 0.65f)
-                if (pool.parachuteAlt[i] <= 0f) {
-                    pool.state[i] = EntityPool.STATE_SOLDIER
-                    spawnBurst(pool.x[i], pool.y[i], 4, 3)
-                }
-                continue
-            }
-            when (st) {
-                EntityPool.STATE_CIVILIAN -> updateCivilian(i, dt, radios, shelters)
-                EntityPool.STATE_ZOMBIE,
-                EntityPool.STATE_ZOMBIE_RUNNER,
-                EntityPool.STATE_ZOMBIE_BRUTE,
-                EntityPool.STATE_ZOMBIE_AMPHIBIOUS -> updateZombie(i, st, dt)
-                EntityPool.STATE_SOLDIER, EntityPool.STATE_POLICE -> updateFriendly(i, st == EntityPool.STATE_POLICE, dt)
-            }
-        }
-    }
-
-    private fun updateCivilian(
-        i: Int,
-        dt: Float,
-        radios: List<FunctionalBuilding>,
-        shelters: List<FunctionalBuilding>
-    ) {
-        val cx = pool.x[i]; val cy = pool.y[i]
-
-        // Resguardarse dentro de un Refugio Civil si está muy cerca
-        val nearShelter = shelters.firstOrNull { hypot(it.centerX - cx, it.centerY - cy) < 120f }
-        if (nearShelter != null) {
-            nearShelter.shelteredCivilians++
-            pool.despawn(i)
-            budget += 10
-            return
-        }
-
-        // Entrar a zona segura si ya la alcanzó: REQUIERE un Refugio Civil abierto
-        if (safeZones.isInsideAnySafeZone(cx, cy)) {
-            val openSh = shelters.firstOrNull { hypot(it.centerX - cx, it.centerY - cy) <= it.role.range + 90f }
-                ?: shelters.firstOrNull()
-            if (openSh != null && openSh.shelteredCivilians < openSh.shelterCapacity) {
-                if (hypot(openSh.centerX - cx, openSh.centerY - cy) < 155f) {
-                    openSh.shelteredCivilians++
-                    pool.despawn(i)
-                    if (buildingRoles.totalShelteredCivilians() % 5 == 0) budget += 18
-                    return
-                }
-                moveAgent(i, openSh.centerX - cx, openSh.centerY - cy, 86f, dt, isZombie = false, amphibious = false)
-                return
-            }
-            // Sin refugio activo, el civil queda expuesto dentro de la zona esperando uno o un autobús
-            pool.timer[i] -= dt
-            if (pool.timer[i] <= 0f) {
-                pool.timer[i] = 1.6f + rng.nextFloat() * 1.6f
-                val a = rng.nextFloat() * (2f * PI.toFloat())
-                pool.vx[i] = cos(a); pool.vy[i] = sin(a)
-            }
-            moveAgent(i, pool.vx[i], pool.vy[i], 30f, dt, isZombie = false, amphibious = false)
-            return
-        }
-
-        var fleeX = 0f; var fleeY = 0f; var nearestZ = 290f
-        pool.queryZombies(cx, cy, 290f) { zIdx ->
-            val dx = cx - pool.x[zIdx]; val dy = cy - pool.y[zIdx]
-            val d = hypot(dx, dy)
-            if (d in 0.1f..nearestZ) {
-                nearestZ = d
-                fleeX += (dx / d) * (290f - d)
-                fleeY += (dy / d) * (290f - d)
-            }
-        }
-
-        // Los civiles SOLO corren hacia tu zona si están dentro del anillo visible de una Torre de Radio
-        val inRadio = radios.any { hypot(it.centerX - cx, it.centerY - cy) <= it.role.range }
-        val gate = safeZones.nearestGate(cx, cy)
-        val zone = safeZones.nearestActiveZone(cx, cy)
-        val flow = world.sampleLandFlowDir(cx, cy)
-        val tx = gate?.x ?: zone?.centerX
-        val ty = gate?.y ?: zone?.centerY
-
-        val dirX: Float; val dirY: Float; val spd: Float
-        if (nearestZ < 220f) {
-            dirX = fleeX + (if (inRadio && flow != null) flow.x * 110f else 0f)
-            dirY = fleeY + (if (inRadio && flow != null) flow.y * 110f else 0f)
-            spd = 96f
-        } else if (inRadio && flow != null) {
-            dirX = flow.x * 0.78f + (if (tx != null) (tx - cx) / max(1f, hypot(tx - cx, ty!! - cy)) * 0.22f else 0f)
-            dirY = flow.y * 0.78f + (if (ty != null) (ty - cy) / max(1f, hypot(tx!! - cx, ty - cy)) * 0.22f else 0f)
-            spd = 84f
-        } else {
-            // Sin señal de Radio, deambulan localmente esperando Radio o Autobús
-            pool.timer[i] -= dt
-            if (pool.timer[i] <= 0f) {
-                pool.timer[i] = 1.8f + rng.nextFloat() * 2.4f
-                val a = rng.nextFloat() * (2f * PI.toFloat())
-                pool.vx[i] = cos(a); pool.vy[i] = sin(a)
-            }
-            dirX = pool.vx[i]; dirY = pool.vy[i]; spd = 34f
-        }
-
-        moveAgent(i, dirX, dirY, spd, dt, isZombie = false, amphibious = false)
-    }
-
-    private fun updateZombie(i: Int, st: Byte, dt: Float) {
-        val zx = pool.x[i]; val zy = pool.y[i]
-        val isAmph = st == EntityPool.STATE_ZOMBIE_AMPHIBIOUS
-        val baseSpd = when (st) {
-            EntityPool.STATE_ZOMBIE_RUNNER -> 132f
-            EntityPool.STATE_ZOMBIE_BRUTE -> 68f
-            EntityPool.STATE_ZOMBIE_AMPHIBIOUS -> 102f
-            else -> 94f
-        }
-        val spd = baseSpd * difficulty.speedScale
-        val dmg = when (st) {
-            EntityPool.STATE_ZOMBIE_BRUTE -> 98f
-            EntityPool.STATE_ZOMBIE_AMPHIBIOUS -> 48f
-            else -> 42f
-        } * difficulty.damageScale
-
-        // 1. Si un zombi morado apareció por error dentro de un edificio intacto, sacarlo al borde libre
-        if (world.isBuilding(zx, zy)) {
-            val esc = world.findNearestWalkable(zx, zy)
-            pool.x[i] = esc.x; pool.y[i] = esc.y
-            return
-        }
-
-        // 2. Priorizar civil cercano
-        var foundCiv = -1; var bestCivD = 360f
-        pool.queryCivilians(zx, zy, 360f) { cIdx ->
-            if (pool.state[cIdx] == EntityPool.STATE_CIVILIAN) {
-                val d = hypot(pool.x[cIdx] - zx, pool.y[cIdx] - zy)
-                if (d < bestCivD) { bestCivD = d; foundCiv = cIdx }
-            }
-        }
-        if (foundCiv != -1 && bestCivD < 24f) {
-            pool.state[foundCiv] = if (rng.nextFloat() < 0.35f) EntityPool.STATE_ZOMBIE_RUNNER else EntityPool.STATE_ZOMBIE
-            pool.hp[foundCiv] = 158f * difficulty.hpScale
-            infectedCount++
-            spawnBurst(pool.x[foundCiv], pool.y[foundCiv], 3, 1)
-            return
-        }
-
-        // 3. Priorizar soldados/policías en calle
-        var foundTroop = -1; var bestTroopD = 260f
-        for (ti in 0 until pool.highWaterMark) {
-            val tst = pool.state[ti]
-            if (tst == EntityPool.STATE_SOLDIER || tst == EntityPool.STATE_POLICE) {
-                val d = hypot(pool.x[ti] - zx, pool.y[ti] - zy)
-                if (d < bestTroopD) { bestTroopD = d; foundTroop = ti }
-            }
-        }
-        if (foundTroop != -1 && bestTroopD < 26f) {
-            pool.hp[foundTroop] -= dmg * dt * 1.4f
-            if (pool.hp[foundTroop] <= 0f) {
-                spawnBurst(pool.x[foundTroop], pool.y[foundTroop], 5, 1)
-                pool.despawn(foundTroop)
-            }
-            return
-        }
-
-        // 4. Atacar barricada/torreta cercana
-        val hitStruct = structures.firstOrNull { hypot(it.x - zx, it.y - zy) < 38f }
-        if (hitStruct != null) {
-            hitStruct.hp -= dmg * dt
-            if (hitStruct.hp <= 0f) {
-                structures.remove(hitStruct)
-                spawnBurst(hitStruct.x, hitStruct.y, 10, 0)
-            }
-            return
-        }
-
-        // 5. Asediar puertas de edificios con tropas en azotea (rompen puerta y entran a eliminarlos)
-        val roofBldg = if (rooftopUnits.isNotEmpty()) {
-            rooftopUnits.mapNotNull { u -> buildingRoles.findById(u.buildingId) }
-                .firstOrNull { !it.isDestroyed && hypot(it.centerX - zx, it.centerY - zy) < 280f }
-        } else null
-        if (roofBldg != null && hypot(roofBldg.centerX - zx, roofBldg.centerY - zy) < 105f) {
-            if (!roofBldg.doorBreached) {
-                roofBldg.doorHp = max(0f, roofBldg.doorHp - dmg * dt * 0.72f)
-                roofBldg.breachPulseTimer = 0.6f
-                if (roofBldg.doorHp <= 0f) {
-                    roofBldg.doorBreached = true
-                    spawnShockwave(roofBldg.centerX, roofBldg.centerY, 120f, 1)
-                    showNotice("¡ZOMBIS ENTRARON A UN EDIFICIO CON TROPAS!", 2.4f)
-                }
-            } else {
-                // Una vez rota la puerta, atacan poco a poco a los defensores de la azotea
-                roofBldg.timer += dt
-                if (roofBldg.timer >= 1.35f) {
-                    roofBldg.timer = 0f
-                    val victimIdx = rooftopUnits.indexOfFirst { it.buildingId == roofBldg.id }
-                    if (victimIdx != -1) {
-                        val v = rooftopUnits.removeAt(victimIdx)
-                        spawnBurst(v.x, v.y, 7, 1)
-                    }
-                }
-            }
-            return
-        }
-
-        // 6. Flow Field Dijkstra real (anfibio cruza agua pero EVITA edificios; terrestres evitan agua y edificios)
-        var dirX: Float
-        var dirY: Float
-        when {
-            foundCiv != -1 && bestCivD < 230f -> {
-                dirX = pool.x[foundCiv] - zx; dirY = pool.y[foundCiv] - zy
-            }
-            foundTroop != -1 && bestTroopD < 210f -> {
-                dirX = pool.x[foundTroop] - zx; dirY = pool.y[foundTroop] - zy
-            }
-            roofBldg != null && hypot(roofBldg.centerX - zx, roofBldg.centerY - zy) < 260f -> {
-                dirX = roofBldg.centerX - zx; dirY = roofBldg.centerY - zy
-            }
-            else -> {
-                val flow = if (isAmph) world.sampleAmphibiousFlowDir(zx, zy) else world.sampleLandFlowDir(zx, zy)
-                if (flow != null) {
-                    dirX = flow.x; dirY = flow.y
-                } else {
-                    val target = safeZones.nearestActiveZone(zx, zy)
-                    val tx = target?.centerX ?: sector.suggestedSafeCenter.x
-                    val ty = target?.centerY ?: sector.suggestedSafeCenter.y
-                    dirX = tx - zx; dirY = ty - zy
-                }
-            }
-        }
-
-        if (pool.detourTimer[i] > 0f) {
-            pool.detourTimer[i] -= dt
-            dirX = pool.detourX[i]; dirY = pool.detourY[i]
-        }
-
-        val len = max(1f, hypot(dirX, dirY))
-        val nx = zx + (dirX / len) * 20f
-        val ny = zy + (dirY / len) * 20f
-        if (safeZones.isBlockedByPerimeter(nx, ny, isZombie = true)) {
-            safeZones.damagePerimeterNear(nx, ny, dmg * dt)
-            return
-        }
-
-        moveAgent(i, dirX, dirY, spd, dt, isZombie = true, amphibious = isAmph)
-
-        pool.stuckTimer[i] += dt
-        if (pool.stuckTimer[i] >= 0.7f) {
-            pool.stuckTimer[i] = 0f
-            val moved = hypot(pool.x[i] - pool.prevX[i], pool.y[i] - pool.prevY[i])
-            pool.prevX[i] = pool.x[i]; pool.prevY[i] = pool.y[i]
-            if (moved < 18f) {
-                val ang = atan2(dirY, dirX) + (if (rng.nextBoolean()) 1.45f else -1.45f)
-                pool.detourX[i] = cos(ang); pool.detourY[i] = sin(ang)
-                pool.detourTimer[i] = 0.85f
-            }
-        }
-    }
-
-    private fun updateFriendly(i: Int, isPolice: Boolean, dt: Float) {
-        val fx = pool.x[i]; val fy = pool.y[i]
-        pool.timer[i] -= dt
-
-        // Recarga automática dentro del rango visible de un Depósito de Suministros
-        if (pool.maxAmmo[i] > 0f && buildingRoles.isInSupplyRange(fx, fy)) {
-            pool.ammo[i] = (pool.ammo[i] + dt * 9f).coerceAtMost(pool.maxAmmo[i])
-        }
-
-        // Sin munición -> correr al Depósito de Suministros más cercano para recargar
-        if (pool.ammo[i] < 1f) {
-            val depot = buildingRoles.nearestSupplyDepot(fx, fy)
-            if (depot != null) {
-                moveAgent(i, depot.centerX - fx, depot.centerY - fy, if (isPolice) 108f else 98f, dt, isZombie = false, amphibious = false)
-            }
-            return
-        }
-
-        var bestZ = -1; var bestD = if (isPolice) 340f else 400f
-        pool.queryZombies(fx, fy, bestD) { zIdx ->
-            if (EntityPool.isZombie(pool.state[zIdx])) {
-                val d = hypot(pool.x[zIdx] - fx, pool.y[zIdx] - fy)
-                if (d < bestD) { bestD = d; bestZ = zIdx }
-            }
-        }
-        if (bestZ != -1) {
-            if (pool.timer[i] <= 0f) {
-                pool.timer[i] = if (isPolice) 0.45f else 0.34f
-                pool.ammo[i] = (pool.ammo[i] - 1f).coerceAtLeast(0f)
-                addTracer(fx, fy, pool.x[bestZ], pool.y[bestZ], !isPolice)
-                damageZombie(bestZ, if (isPolice) 38f else 54f, null)
-                onSfx?.invoke(SfxEvent.TURRET_SHOT)
-            }
-            if (bestD < 75f) moveAgent(i, fx - pool.x[bestZ], fy - pool.y[bestZ], 68f, dt, false, false)
-        }
-    }
-
-    private fun moveAgent(
-        i: Int,
-        dx: Float,
-        dy: Float,
-        speed: Float,
-        dt: Float,
-        isZombie: Boolean,
-        amphibious: Boolean
-    ) {
-        val len = hypot(dx, dy)
-        if (len < 0.05f) return
-        val nx = dx / len; val ny = dy / len
-        val sx = pool.x[i] + nx * speed * dt
-        val sy = pool.y[i] + ny * speed * dt
-        val canStep = { px: Float, py: Float ->
-            val terrainOk = if (amphibious) world.isWalkableAmphibious(px, py) else world.isWalkable(px, py)
-            terrainOk && !safeZones.isBlockedByPerimeter(px, py, isZombie)
-        }
-        if (canStep(sx, sy)) {
-            pool.x[i] = sx; pool.y[i] = sy
-        } else if (canStep(sx, pool.y[i])) {
-            pool.x[i] = sx
-        } else if (canStep(pool.x[i], sy)) {
-            pool.y[i] = sy
-        }
-    }
-
-    private fun updateFunctionalBuildings(dt: Float) {
+        val revealPts = ArrayList<Pair<Vec2, Float>>()
+        for (z in safeZones.zones) if (!z.fallen) revealPts.add(Vec2(z.centerX, z.centerY) to 640f)
         for (b in buildingRoles.buildings) {
-            if (b.breachPulseTimer > 0f) b.breachPulseTimer = max(0f, b.breachPulseTimer - dt)
-            if (!b.isFunctional) continue
-            if (b.role == BuildingRole.SUPPLY_DEPOT) {
-                b.timer += dt
-                if (b.timer >= 10f) {
-                    b.timer = 0f
-                    val income = (60f * (1f + (cityScale - 1f) * 0.45f)).toInt()
-                    budget += income
-                    safeZones.repairWallsNear(b.centerX, b.centerY, b.role.range, 95f)
-                    onSfx?.invoke(SfxEvent.SUPPLY_INCOME)
-                    spawnShockwave(b.centerX, b.centerY, 150f, 2)
-                }
+            if (b.isOccupied) {
+                revealPts.add(Vec2(b.centerX, b.centerY) to b.effectiveRange())
             }
         }
-    }
+        horde.updateFogDetection(simDt, pool, revealPts) {}
 
-    private fun updateRooftopUnits(dt: Float) {
-        for (u in rooftopUnits) {
-            // Recarga en azotea si hay un Depósito de Suministros cuyo anillo cubre el edificio
-            if (buildingRoles.isInSupplyRange(u.x, u.y)) {
-                u.ammo = (u.ammo + dt * (if (u.isSniper) 4.5f else 8.5f)).coerceAtMost(u.maxAmmo)
-            }
-            u.cooldown = max(0f, u.cooldown - dt)
-            if (u.cooldown > 0f || u.ammo < 1f) continue
-            val range = when {
-                u.isSniper -> TroopType.ROOFTOP_SNIPER.range
-                u.isSoldier -> TroopType.SOLDIER.range * 1.15f
-                else -> TroopType.POLICE.range
-            }
-            var bestZ = -1; var bestD = range
-            pool.queryZombies(u.x, u.y, range) { zIdx ->
-                if (EntityPool.isZombie(pool.state[zIdx])) {
-                    val d = hypot(pool.x[zIdx] - u.x, pool.y[zIdx] - u.y)
-                    if (d <= bestD) { bestD = d; bestZ = zIdx }
-                }
-            }
-            if (bestZ != -1) {
-                u.aimAngle = atan2(pool.y[bestZ] - u.y, pool.x[bestZ] - u.x)
-                u.ammo = (u.ammo - 1f).coerceAtLeast(0f)
-                u.cooldown = when {
-                    u.isSniper -> 0.85f
-                    u.isSoldier -> 0.36f
-                    else -> 0.46f
-                }
-                val dmg = when {
-                    u.isSniper -> 165f
-                    u.isSoldier -> 56f
-                    else -> 40f
-                }
-                addTracer(u.x, u.y, pool.x[bestZ], pool.y[bestZ], heavy = u.isSniper)
-                damageZombie(bestZ, dmg, null)
-                u.kills++
-                onSfx?.invoke(if (u.isSniper) SfxEvent.SNIPER_SHOT else SfxEvent.TURRET_SHOT)
+        AgentSteerAndCombat.stepBuildingWeapons(simDt, buildingRoles, safeZones, hazards, pool, hpBonusScale, this)
+        AgentSteerAndCombat.stepStreetHowitzers(simDt, hazards, buildingRoles, pool)
+
+        // Step flying projectiles
+        val pIt = hazards.projectiles.iterator()
+        while (pIt.hasNext()) {
+            val pr = pIt.next()
+            val d = hypot(pr.targetX - pr.startX, pr.targetY - pr.startY).coerceAtLeast(1f)
+            pr.progress += (pr.speed * simDt) / d
+            val t = pr.progress.coerceIn(0f, 1f)
+            pr.x = pr.startX + (pr.targetX - pr.startX) * t
+            pr.y = pr.startY + (pr.targetY - pr.startY) * t
+            if (t >= 1f) {
+                pIt.remove()
+                onDetonateExplosion(
+                    cx = pr.targetX, cy = pr.targetY,
+                    radius = pr.blastRadius, dmg = pr.damage,
+                    sourceLabel = pr.sourceLabel, sourceColor = pr.sourceColor,
+                    canDamageBuildings = !pr.safeFriendly, leavesFire = pr.leavesFire,
+                    buildingId = pr.sourceBuildingId, streetId = pr.sourceStreetUnitId
+                )
             }
         }
-    }
 
-    private fun updateStructures(dt: Float) {
-        for (s in structures) {
-            if (s.type.fireRate <= 0f) continue
-            if (s.maxAmmo > 0f && buildingRoles.isInSupplyRange(s.x, s.y)) {
-                val refillRate = when (s.type) {
-                    StructureType.TURRET -> 16f
-                    StructureType.MORTAR -> 3.0f
-                    StructureType.HOWITZER -> 2.2f
-                    else -> 0f
+        hazards.stepVisualsAndHazards(
+            dt = simDt, pool = pool, fireScale = fireScale,
+            onMineDetonate = { mine ->
+                onDetonateExplosion(
+                    cx = mine.x, cy = mine.y,
+                    radius = mine.card.blastRadius,
+                    dmg = mine.card.damage * (if (mine.card == EquipmentCard.CHEM_MINE) fireScale else 1f),
+                    sourceLabel = mine.card.title, sourceColor = mine.card.colorHex,
+                    canDamageBuildings = false, leavesFire = false
+                )
+                if (mine.card == EquipmentCard.CHEM_MINE) {
+                    hazards.addGasCloud(mine.x, mine.y, 145f, 14f, 32f)
                 }
-                s.ammo = (s.ammo + dt * refillRate).coerceAtMost(s.maxAmmo)
-            }
-            s.cooldown = max(0f, s.cooldown - dt)
-            if (s.cooldown > 0f || (s.maxAmmo > 0f && s.ammo < 1f)) continue
-            var bestZ = -1; var bestD = s.type.range
-            pool.queryZombies(s.x, s.y, s.type.range) { zIdx ->
-                if (EntityPool.isZombie(pool.state[zIdx])) {
-                    val d = hypot(pool.x[zIdx] - s.x, pool.y[zIdx] - s.y)
-                    if (d <= bestD) { bestD = d; bestZ = zIdx }
+            },
+            onDamageZombie = { zIdx, dmg, label, col -> onDamageZombie(zIdx, dmg, label, col) },
+            onPendingReady = { call -> executeBattleCardImmediate(call.card, call.x, call.y, call.dirX, call.dirY) }
+        )
+
+        vehicles.stepVehicles(
+            dt = simDt, world = world, zones = safeZones, buildings = buildingRoles, pool = pool,
+            onFireShell = { v, tx, ty, radius, dmg, safeFriendly ->
+                val label = when (v.kind) {
+                    VehicleKind.TANK -> EquipmentCard.TANK.title
+                    VehicleKind.BATTLESHIP -> EquipmentCard.BATTLESHIP.title
+                    else -> "Vehículo"
                 }
+                val col = if (v.kind == VehicleKind.BATTLESHIP) EquipmentCard.BATTLESHIP.colorHex else EquipmentCard.TANK.colorHex
+                hazards.projectiles.add(
+                    ProjectileVisual(
+                        x = v.x, y = v.y, startX = v.x, startY = v.y,
+                        targetX = tx, targetY = ty, speed = 640f,
+                        damage = dmg, blastRadius = radius,
+                        isExplosive = true, leavesFire = false, safeFriendly = safeFriendly,
+                        sourceLabel = label, sourceColor = col, sourceVehicleId = v.id
+                    )
+                )
+            },
+            onApcShot = { v, zIdx ->
+                onTracer(v.x, v.y, pool.x[zIdx], pool.y[zIdx], BattleCard.APC_ARMORED.colorHex)
+                onDamageZombie(zIdx, 42f, BattleCard.APC_ARMORED.title, BattleCard.APC_ARMORED.colorHex)
+                v.kills++
+            },
+            onCrushZombie = { zIdx, v ->
+                onDamageZombie(zIdx, 360f, if (v.kind == VehicleKind.TANK) EquipmentCard.TANK.title else "Blindado", 0xFF69F0AE)
+                v.kills++
+            },
+            onDropCiviliansInZone = { zx, zy, count ->
+                var spawned = 0
+                repeat(count) { k ->
+                    val ang = (k / count.coerceAtLeast(1).toFloat()) * 6.2831855f
+                    val px = (zx + cos(ang) * 44f).coerceIn(40f, world.worldSize - 40f)
+                    val py = (zy + sin(ang) * 44f).coerceIn(40f, world.worldSize - 40f)
+                    if (pool.spawn(EntityPool.STATE_CIVILIAN, px, py, 45f, maxAllowed = qualityProfile.maxAgents) != -1) {
+                        spawned++
+                    }
+                }
+                showNotice("Autobús dejó $spawned civiles a salvo dentro de la Zona Segura", 2.4f)
             }
-            if (bestZ != -1) {
-                val tx = pool.x[bestZ]; val ty = pool.y[bestZ]
-                s.aimAngle = atan2(ty - s.y, tx - s.x)
-                s.ammo = (s.ammo - 1f).coerceAtLeast(0f)
-                s.cooldown = 1f / s.type.fireRate
-                when (s.type) {
-                    StructureType.TURRET -> {
-                        addTracer(s.x, s.y, tx, ty, heavy = false)
-                        damageZombie(bestZ, s.type.damage, s.id)
-                        onSfx?.invoke(SfxEvent.TURRET_SHOT)
-                    }
-                    StructureType.MORTAR -> {
-                        launchShell(s.x, s.y, tx, ty, s.type.blastRadius, s.type.damage, false, 0.85f, structuralDmg = 135f)
-                        onSfx?.invoke(SfxEvent.MORTAR_FIRE)
-                    }
-                    StructureType.HOWITZER -> {
-                        launchShell(s.x, s.y, tx, ty, s.type.blastRadius, s.type.damage, false, 1.1f, structuralDmg = 310f)
-                        onSfx?.invoke(SfxEvent.CANNON_FIRE)
-                    }
+        )
+
+        vehicles.stepAir(
+            dt = simDt, pool = pool,
+            onHeliShot = { hx, hy, zIdx ->
+                onTracer(hx, hy, pool.x[zIdx], pool.y[zIdx], BattleCard.HELI_HUNTER.colorHex)
+                onDamageZombie(zIdx, 72f, BattleCard.HELI_HUNTER.title, BattleCard.HELI_HUNTER.colorHex)
+            },
+            onB52Bomb = { bx, by ->
+                onDetonateExplosion(bx, by, 165f, 360f, BattleCard.AIRSTRIKE_B52.title, BattleCard.AIRSTRIKE_B52.colorHex, canDamageBuildings = true, leavesFire = true)
+            },
+            onAc130Shot = { sx, sy, tx, ty ->
+                onTracer(sx, sy, tx, ty, BattleCard.AC130_GUNSHIP.colorHex)
+                onDetonateExplosion(tx, ty, 130f, 380f, BattleCard.AC130_GUNSHIP.title, BattleCard.AC130_GUNSHIP.colorHex, canDamageBuildings = false, leavesFire = false)
+            },
+            onNapalmDrop = { nx, ny ->
+                hazards.addFirePool(nx, ny, 125f, 16f, 52f)
+                hazards.spawnExplosionVisual(nx, ny, 95f, BattleCard.NAPALM_STRIKE.colorHex, qualityProfile.maxParticles)
+            },
+            onSingleStrike = { m ->
+                when (m.kind) {
+                    AirMissionKind.GAS_DROP -> hazards.addGasCloud(m.targetX, m.targetY, 240f, 18f, 34f)
+                    AirMissionKind.CRUISE_STRIKE -> onDetonateExplosion(m.targetX, m.targetY, 275f, 740f, BattleCard.CRUISE_MISSILE.title, BattleCard.CRUISE_MISSILE.colorHex, canDamageBuildings = true, leavesFire = true)
+                    AirMissionKind.THERMOBARIC_STRIKE -> onDetonateExplosion(m.targetX, m.targetY, 540f, 1200f, BattleCard.THERMOBARIC_NUKE.title, BattleCard.THERMOBARIC_NUKE.colorHex, canDamageBuildings = true, leavesFire = true)
                     else -> Unit
                 }
             }
+        )
+
+        AgentSteerAndCombat.stepAgents(simDt, world, safeZones, buildingRoles, hazards, pool, difficulty, rng, this)
+
+        val fallen = safeZones.stepZoneCollapse(simDt, pool)
+        if (fallen.isNotEmpty()) {
+            buildingRoles.syncZoneCaptures(safeZones)
+            showNotice("¡PERÍMETRO CAÍDO! Reorganiza defensas inmediatamente", 3f)
         }
+
+        checkWaveAndMatchOutcome()
     }
 
-    private fun spawnSquad(state: Byte, x: Float, y: Float, count: Int, homeId: Int) {
-        repeat(count) {
-            val a = rng.nextFloat() * 6.2831855f
-            val p = world.findNearestWalkable(x + cos(a) * 115f, y + sin(a) * 115f)
-            pool.spawn(state, p.x, p.y, if (state == EntityPool.STATE_POLICE) 130f else 175f, homeId, maxAllowed = profile.maxAgents)
-        }
-    }
-
-    private fun countHomeAgents(homeId: Int): Int {
-        var c = 0
-        for (i in 0 until pool.highWaterMark) {
-            if (pool.homeId[i] == homeId && EntityPool.isFriendly(pool.state[i])) c++
-        }
-        return c
-    }
-
-    private fun launchShell(
-        sx: Float,
-        sy: Float,
-        tx: Float,
-        ty: Float,
-        radius: Float,
-        dmg: Float,
-        air: Boolean,
-        dur: Float,
-        structuralDmg: Float
-    ) {
-        val sh = shells.firstOrNull { !it.active } ?: return
-        sh.active = true; sh.sx = sx; sh.sy = sy; sh.tx = tx; sh.ty = ty
-        sh.progress = 0f; sh.duration = dur; sh.radius = radius; sh.damage = dmg
-        sh.isAirstrike = air; sh.structuralDmg = structuralDmg
-    }
-
-    private fun updateShells(dt: Float) {
-        for (s in shells) {
-            if (!s.active) continue
-            s.progress += dt / s.duration
-            if (s.progress >= 1f) {
-                s.active = false
-                detonate(s.tx, s.ty, s.radius, s.damage, s.isAirstrike, s.structuralDmg)
-            }
-        }
-    }
-
-    private fun detonate(
-        x: Float,
-        y: Float,
-        radius: Float,
-        dmg: Float,
-        isAirstrike: Boolean,
-        structuralDmg: Float
-    ) {
-        val r2 = radius * radius
-        var civHit = 0
-        for (i in 0 until pool.highWaterMark) {
-            val st = pool.state[i]
-            if (st == EntityPool.STATE_EMPTY || EntityPool.isFriendly(st)) continue
-            val dx = pool.x[i] - x; val dy = pool.y[i] - y
-            if (dx * dx + dy * dy <= r2) {
-                if (EntityPool.isZombie(st)) damageZombie(i, dmg, null)
-                else if (st == EntityPool.STATE_CIVILIAN) { pool.despawn(i); collateralCount++; civHit++ }
-            }
-        }
-        // Destrucción real de edificios -> escombros + pérdida de rol/azoteas + nuevos atajos transitables
-        if (structuralDmg > 0f) {
-            val collapsed = buildingRoles.damageBuildingsInRadius(x, y, radius, structuralDmg)
-            if (collapsed.isNotEmpty()) {
-                for (b in collapsed) {
-                    world.destroyBuildingArea(b.points)
-                    rooftopUnits.removeAll { it.buildingId == b.id }
-                    spawnBurst(b.centerX, b.centerY, 16, 0)
-                }
-                showNotice("¡${collapsed.size} edificio(s) derrumbado(s)! Nuevo atajo abierto", 2.4f)
-            }
-        }
-        if (civHit > 0) showNotice("¡ALERTA! $civHit bajas civiles por fuego pesado", 2.4f)
-        spawnShockwave(x, y, radius, if (isAirstrike) 1 else 0)
-        spawnBurst(x, y, if (isAirstrike) 28 else 14, 0)
-        onSfx?.invoke(SfxEvent.EXPLOSION)
-    }
-
-    private fun damageZombie(zIdx: Int, dmg: Float, ownerStructId: Int?) {
+    override fun onDamageZombie(zIdx: Int, dmg: Float, sourceLabel: String, sourceColor: Long, buildingId: Int, streetId: Int) {
         if (!EntityPool.isZombie(pool.state[zIdx])) return
         pool.hp[zIdx] -= dmg
         if (pool.hp[zIdx] <= 0f) {
-            val px = pool.x[zIdx]; val py = pool.y[zIdx]
             pool.despawn(zIdx)
-            registerZombieKill(px, py, ownerStructId)
+            zombiesKilledTotal++
+            horde.totalRealEliminated += horde.swarmWeight
+            val cash = (3f * difficulty.killRewardScale).roundToInt().coerceAtLeast(1)
+            budget += cash
+            if (buildingId != -1) buildingRoles.findById(buildingId)?.let { it.kills++ }
+            if (streetId != -1) hazards.streetUnits.firstOrNull { it.id == streetId }?.let { it.kills++ }
+            val prev = unitKillsMap[sourceLabel]
+            unitKillsMap[sourceLabel] = sourceColor to ((prev?.second ?: 0) + 1)
         }
     }
 
-    private fun addTracer(x1: Float, y1: Float, x2: Float, y2: Float, heavy: Boolean) {
-        if (!profile.drawTracers) return
-        val t = tracers[tracerCursor]
-        tracerCursor = (tracerCursor + 1) % tracers.size
-        t.active = true; t.x1 = x1; t.y1 = y1; t.x2 = x2; t.y2 = y2
-        t.maxLife = if (heavy) 0.16f else 0.09f; t.life = t.maxLife; t.heavy = heavy
-    }
+    override fun onDetonateExplosion(
+        cx: Float, cy: Float, radius: Float, dmg: Float,
+        sourceLabel: String, sourceColor: Long,
+        canDamageBuildings: Boolean, leavesFire: Boolean,
+        buildingId: Int, streetId: Int
+    ) {
+        hazards.spawnExplosionVisual(cx, cy, radius, sourceColor, qualityProfile.maxParticles)
+        if (leavesFire) hazards.addFirePool(cx, cy, radius * 0.72f, 12f, 44f)
 
-    private fun spawnShockwave(x: Float, y: Float, maxR: Float, colorType: Int) {
-        val w = shockwaves[shockCursor]
-        shockCursor = (shockCursor + 1) % shockwaves.size
-        w.active = true; w.x = x; w.y = y; w.maxRadius = maxR; w.progress = 0f; w.colorType = colorType
-    }
-
-    private fun spawnBurst(x: Float, y: Float, count: Int, colorType: Int) {
-        if (profile.maxParticles <= 0) return
-        repeat(min(count, profile.maxParticles / 8 + 2)) {
-            val p = particles[particleCursor]
-            particleCursor = (particleCursor + 1) % min(particles.size, profile.maxParticles)
-            val a = rng.nextFloat() * 6.2831855f
-            val spd = 45f + rng.nextFloat() * 140f
-            p.active = true; p.x = x; p.y = y; p.vx = cos(a) * spd; p.vy = sin(a) * spd
-            p.maxLife = 0.25f + rng.nextFloat() * 0.35f; p.life = p.maxLife
-            p.size = if (colorType == 0) 6.5f else 3.2f; p.colorType = colorType
-        }
-    }
-
-    private fun updateFx(dt: Float) {
-        tracers.forEach { if (it.active) { it.life -= dt; if (it.life <= 0f) it.active = false } }
-        shockwaves.forEach { if (it.active) { it.progress += dt * 1.9f; if (it.progress >= 1f) it.active = false } }
-        val cap = min(particles.size, profile.maxParticles)
-        for (i in 0 until cap) {
-            val p = particles[i]
-            if (!p.active) continue
-            p.life -= dt
-            if (p.life <= 0f) p.active = false else { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.93f; p.vy *= 0.93f }
-        }
-    }
-
-    private fun recount() {
-        var civs = 0; var zombs = 0; var amph = 0
-        for (i in 0 until pool.highWaterMark) {
-            val st = pool.state[i]
-            when (st) {
-                EntityPool.STATE_CIVILIAN -> civs++
-                EntityPool.STATE_ZOMBIE_AMPHIBIOUS -> { zombs++; amph++ }
-                EntityPool.STATE_ZOMBIE, EntityPool.STATE_ZOMBIE_RUNNER, EntityPool.STATE_ZOMBIE_BRUTE -> zombs++
+        pool.queryZombies(cx, cy, radius) { zIdx ->
+            if (EntityPool.isZombie(pool.state[zIdx])) {
+                val d = hypot(pool.x[zIdx] - cx, pool.y[zIdx] - cy)
+                if (d <= radius) {
+                    val falloff = (1f - d / (radius * 1.15f)).coerceIn(0.35f, 1f)
+                    onDamageZombie(zIdx, dmg * falloff, sourceLabel, sourceColor, buildingId, streetId)
+                }
             }
         }
-        aliveCivilians = civs
-        aliveZombies = zombs
-        aliveAmphibious = amph
+
+        if (canDamageBuildings) {
+            val collapsed = buildingRoles.damageBuildingsInRadius(cx, cy, radius * 0.72f, dmg * 0.9f)
+            if (collapsed.isNotEmpty()) {
+                for (b in collapsed) world.destroyBuildingArea(b.points)
+                rebuildFlowTargets()
+            }
+            val destroyedBridges = world.damageBridgesInRadius(cx, cy, radius * 0.7f, dmg * 0.85f)
+            if (destroyedBridges.isNotEmpty()) rebuildFlowTargets()
+        }
     }
 
-    private fun checkEndConditions() {
-        val busPassengers = vehiclesAir.vehicles.sumOf { it.passengers }
-        val sheltered = buildingRoles.totalShelteredCivilians()
-        // Derrota CLARA: solo cuando no queda ni un solo civil vivo/evacuado/refugiado/en autobús
-        if (aliveCivilians + evacuatedCount + sheltered + busPassengers == 0) {
-            phase = BattlePhase.DEFEAT
-            lastOutcome = buildOutcome(false)
-            onSfx?.invoke(SfxEvent.DEFEAT)
+    override fun onSpawnRailBeam(x1: Float, y1: Float, x2: Float, y2: Float, colorHex: Long) {
+        hazards.addRailBeam(x1, y1, x2, y2, colorHex)
+    }
+
+    override fun onBuildingOverrun(b: OccupiedBuilding) {
+        val oldCard = b.assignedCard
+        b.assignedCard = null
+        if (oldCard != null && loadout.hasPerk(PerkCard.EXPLODING_OFFICERS)) {
+            onDetonateExplosion(b.centerX, b.centerY, 175f, 310f, "Oficiales Explosivos", 0xFFFF5252, canDamageBuildings = false, leavesFire = false)
+        }
+        showNotice("¡Puerta superada! ${oldCard?.title ?: "Edificio"} cayó ante la horda", 2.4f)
+    }
+
+    override fun onBarrierDestroyed(u: StreetUnit) {
+        hazards.streetUnits.remove(u)
+        showNotice("Barricada derribada", 1.8f)
+    }
+
+    override fun onCivilianInfected(x: Float, y: Float) {
+        civiliansInfected++
+        pool.spawn(EntityPool.STATE_ZOMBIE_RUNNER, x, y, 125f * difficulty.hpScale, maxAllowed = qualityProfile.maxAgents)
+    }
+
+    override fun onTracer(x1: Float, y1: Float, x2: Float, y2: Float, colorHex: Long) {
+        if (tracers.size < 160 && qualityProfile.drawTracers) {
+            tracers.add(TracerSegment(x1, y1, x2, y2, colorHex))
+        }
+    }
+
+    private fun checkWaveAndMatchOutcome() {
+        val aliveCivs = countAliveCivilians()
+        val inBuses = vehicles.vehicles.sumOf { it.passengers }
+        if (aliveCivs + inBuses == 0 && civiliansInitialCount > 0) {
+            finishMatch(victory = false)
             return
         }
-        // Victoria / Avance de sector: eliminar toda la horda de la oleada actual
-        if (aliveZombies == 0 && horde.pendingCount() == 0) {
-            val done = horde.beginIntermission()
-            if (done) {
-                horde.totalRealEliminated = horde.totalCityHordeTarget
-                phase = BattlePhase.VICTORY
-                lastOutcome = buildOutcome(true)
-                onSfx?.invoke(SfxEvent.VICTORY)
+        if (safeZones.zones.isNotEmpty() && safeZones.zones.none { !it.fallen }) {
+            val occupied = buildingRoles.buildings.count { it.isOccupied }
+            if (occupied == 0 && vehicles.vehicles.isEmpty()) {
+                finishMatch(victory = false)
+                return
+            }
+        }
+
+        val aliveZombies = countAliveZombies()
+        if (horde.pendingCount() == 0 && aliveZombies == 0) {
+            val completedAll = horde.beginIntermission()
+            if (completedAll) {
+                finishMatch(victory = true)
             } else {
-                val bonus = (420f * (1f + (cityScale - 1f) * 0.4f)).toInt()
-                val nextSec = districts.markCurrentLiberatedAndUnlockNext()
+                phPoints += 2
+                phMaxEarned += 2
+                val bonus = 240 + horde.currentWave * 90
                 budget += bonus
+                districts.markCurrentLiberatedAndUnlockNext()
                 phase = BattlePhase.INTERMISSION
-                rebuildFlow()
-                if (nextSec != null) {
-                    showNotice("¡SECTOR LIBERADO! Siguiente: ${nextSec.name} (+$$bonus)", 3.8f)
-                    onCameraFocus?.invoke(Vec2(nextSec.x, nextSec.y))
-                } else {
-                    showNotice("¡OLEADA ${horde.currentWave} RESISTIDA! (+$$bonus)", 3.2f)
-                }
-                onSfx?.invoke(SfxEvent.SUPPLY_INCOME)
+                showNotice("¡Nivel ${horde.currentWave} superado! +2 PH y +$$bonus · Prepara tu defensa", 4.5f)
             }
         }
     }
 
-    private fun buildOutcome(victory: Boolean): MissionOutcome {
-        val sheltered = buildingRoles.totalShelteredCivilians()
-        val saved = aliveCivilians + evacuatedCount + sheltered + vehiclesAir.vehicles.sumOf { it.passengers }
-        val ratio = if (totalCivilians > 0) saved.toFloat() / totalCivilians else 0f
-        val zonesFallen = safeZones.zones.count { it.fallen }
+    private fun finishMatch(victory: Boolean) {
+        phase = if (victory) BattlePhase.VICTORY else BattlePhase.DEFEAT
+        val saved = countAliveCivilians() + vehicles.vehicles.sumOf { it.passengers }
+        val ratio = if (civiliansInitialCount > 0) saved.toFloat() / civiliansInitialCount else 0f
         val rank = when {
             !victory -> MatchRank.F
-            ratio >= 0.85f && zonesFallen == 0 && collateralCount <= 4 -> MatchRank.S
-            ratio >= 0.65f -> MatchRank.A
-            ratio >= 0.45f -> MatchRank.B
+            ratio >= 0.80f -> MatchRank.S
+            ratio >= 0.58f -> MatchRank.A
+            ratio >= 0.35f -> MatchRank.B
             else -> MatchRank.C
         }
-        val score = ((saved * 18) + (horde.totalRealEliminated / 10) + (if (victory) 1200 else 0) - (zonesFallen * 300) - (collateralCount * 50)).coerceAtLeast(0)
-        return MissionOutcome(
+        val score = ((saved * 12) + zombiesKilledTotal * 2 + (if (victory) 2500 else 0)).coerceAtLeast(0)
+        missionOutcome = MissionOutcome(
             sectorId = sector.id,
             sectorName = sector.name,
             mode = mode,
@@ -1355,145 +935,223 @@ class SimulationEngine(
             rank = rank,
             score = score,
             wavesCleared = horde.wavesCleared,
-            zonesFallen = zonesFallen,
+            zonesFallen = safeZones.zones.count { it.fallen },
             civiliansSaved = saved,
-            civiliansTotal = totalCivilians,
-            civiliansInfected = infectedCount,
-            civiliansCollateral = collateralCount,
+            civiliansTotal = civiliansInitialCount,
+            civiliansInfected = civiliansInfected,
+            civiliansCollateral = civiliansCollateral,
             zombiesEliminated = horde.totalRealEliminated,
-            elapsedSeconds = simTimeSec.toInt(),
-            usedQualityTier = profile.tier
+            elapsedSeconds = elapsedSeconds.toInt(),
+            usedQualityTier = qualityTier
         )
     }
 
-    fun snapshot(
-        previewCollateral: Int = 0,
-        draftPoints: List<Vec2> = emptyList()
-    ): HudSnapshot {
-        val sel = buildSelectedInfo()
-        val draftBuildings = if (draftPoints.size >= 3) buildingRoles.countBuildingsInsidePolygon(draftPoints) else 0
-        val draftCost = if (draftPoints.size >= 3) safeZones.calculateZoneCost(draftPoints, draftBuildings) else 0
-        val draftValid = if (draftPoints.size >= 3) safeZones.isValidPolygon(draftPoints, sector.worldSize) else false
-        val sec = districts.currentDistrictObjective()
+    private fun rebuildFlowTargets() {
+        val targets = ArrayList<Vec2>()
+        for (z in safeZones.zones) if (!z.fallen) targets.add(Vec2(z.centerX, z.centerY))
+        for (lm in districts.flowTargets()) targets.add(lm)
+        if (targets.isEmpty()) targets.add(sector.suggestedSafeCenter)
+        world.rebuildFlowFields(targets)
+    }
+
+    fun updatePreviewAt(wx: Float, wy: Float, radius: Float) {
+        var hits = 0
+        pool.queryCivilians(wx, wy, radius) { cIdx ->
+            if (pool.state[cIdx] == EntityPool.STATE_CIVILIAN && hypot(pool.x[cIdx] - wx, pool.y[cIdx] - wy) <= radius) {
+                hits++
+            }
+        }
+        previewCollateralCount = hits
+    }
+
+    fun countAliveCivilians(): Int {
+        var c = 0
+        for (i in 0 until pool.highWaterMark) if (pool.state[i] == EntityPool.STATE_CIVILIAN) c++
+        return c
+    }
+
+    fun countCiviliansInsideSafeZone(): Int {
+        var c = 0
+        for (i in 0 until pool.highWaterMark) {
+            if (pool.state[i] == EntityPool.STATE_CIVILIAN && safeZones.isInsideAnySafeZone(pool.x[i], pool.y[i])) c++
+        }
+        return c
+    }
+
+    fun countAliveZombies(): Int {
+        var c = 0
+        for (i in 0 until pool.highWaterMark) if (EntityPool.isZombie(pool.state[i])) c++
+        return c
+    }
+
+    fun showNotice(msg: String, duration: Float = 2.8f) {
+        statusNotice = msg
+        noticeTimer = duration
+    }
+
+    fun buildHudSnapshot(): HudSnapshot {
+        var explosiveCnt = 0; var amphCnt = 0; var bruteCnt = 0; var zAlive = 0
+        for (i in 0 until pool.highWaterMark) {
+            when (pool.state[i]) {
+                EntityPool.STATE_ZOMBIE_EXPLOSIVE -> { explosiveCnt++; zAlive++ }
+                EntityPool.STATE_ZOMBIE_AMPHIBIOUS -> { amphCnt++; zAlive++ }
+                EntityPool.STATE_ZOMBIE_BRUTE -> { bruteCnt++; zAlive++ }
+                EntityPool.STATE_ZOMBIE, EntityPool.STATE_ZOMBIE_RUNNER -> zAlive++
+            }
+        }
+        val aliveCiv = countAliveCivilians()
+        val inSafe = countCiviliansInsideSafeZone()
+        val inBus = vehicles.vehicles.sumOf { it.passengers }
+        val cov = safeZones.activeCoverageRatio(world.worldSize) * 100f
+        val maxCov = maxCoverageRatioLimit * 100f
+        val draftArea = if (draftVertices.size >= 3) safeZones.calculatePolygonArea(draftVertices) else 0f
+        val draftCov = (draftArea / (world.worldSize * world.worldSize).coerceAtLeast(1f)) * 100f
+        val draftEnclosed = if (draftVertices.size >= 3) buildingRoles.countBuildingsInsidePolygon(draftVertices) else 0
+        val draftCost = if (draftVertices.size >= 3) safeZones.calculateZoneCost(draftVertices, draftEnclosed) else 0
+        val draftValid = draftVertices.size >= 3 &&
+            safeZones.canFitNewZone(draftVertices, world.worldSize, maxSafeZonesLimit, maxCoverageRatioLimit) &&
+            budget >= draftCost
+
+        val outOfAmmo = buildingRoles.buildings.count {
+            it.isOccupied && (it.assignedCard?.maxAmmo ?: 0) > 0 && it.ammo < 1f
+        }
+
+        val unitStats = unitKillsMap.entries
+            .sortedByDescending { it.value.second }
+            .take(8)
+            .map { UnitKillStat(it.key, it.value.first, it.value.second) }
+
         return HudSnapshot(
             phase = phase,
             mode = mode,
             difficulty = difficulty,
             currentDistrict = districts.currentDistrict,
             totalDistricts = districts.totalDistricts,
-            currentDistrictName = sec?.name ?: sector.name,
+            currentDistrictName = districts.currentDistrictObjective()?.name ?: sector.name,
             currentWave = horde.currentWave,
             totalWaves = horde.totalWaves,
             waveProgress = horde.waveProgress(),
             wavePhaseLabel = horde.wavePhaseLabel(),
             budget = budget,
+            phPoints = phPoints,
+            phMaxEarned = phMaxEarned,
             cityPopulation = sector.realPopulation,
             hordeTargetTotal = horde.totalCityHordeTarget,
             hordeRemainingTotal = horde.remainingRealZombies(),
             swarmWeight = horde.swarmWeight,
-            civiliansAlive = aliveCivilians,
-            civiliansEvacuated = evacuatedCount,
-            civiliansSheltered = buildingRoles.totalShelteredCivilians(),
-            civiliansInBuses = vehiclesAir.vehicles.sumOf { it.passengers },
-            civiliansTotal = totalCivilians,
-            zombiesActive = aliveZombies,
+            civiliansAlive = aliveCiv + inBus,
+            civiliansSafeInZone = inSafe,
+            civiliansInBuses = inBus,
+            civiliansTotal = civiliansInitialCount.coerceAtLeast(1),
+            civiliansInfected = civiliansInfected,
+            civiliansCollateral = civiliansCollateral,
+            zombiesActive = zAlive,
+            zombiesExplosiveActive = explosiveCnt,
+            zombiesAmphibiousActive = amphCnt,
+            zombiesBruteActive = bruteCnt,
             zombiesTotalWave = horde.totalScheduledDots,
-            zombiesKilledWave = zombiesKilledWaveDots,
+            zombiesKilledWave = zombiesKilledTotal,
             zombiesEliminated = horde.totalRealEliminated,
-            amphibiousActive = aliveAmphibious,
-            civiliansInfected = infectedCount,
-            civiliansCollateral = collateralCount,
             safeZonesActive = safeZones.zones.count { !it.fallen },
+            maxSafeZones = maxSafeZonesLimit,
             safeZonesFallen = safeZones.zones.count { it.fallen },
+            coveragePercent = cov,
+            maxCoveragePercent = maxCov,
             buildingsDestroyed = buildingRoles.destroyedCount(),
-            activeRadioCount = buildingRoles.activeRadioCount(),
-            activeSupplyCount = buildingRoles.activeSupplyCount(),
-            activeShelterCount = buildingRoles.activeShelterCount(),
-            outOfAmmoCount = countOutOfAmmoUnits(),
-            gatesTotalCount = safeZones.gates.count { g -> safeZones.zones.any { it.id == g.zoneId && !it.fallen } && g.hp > 0f },
-            elapsedSeconds = simTimeSec.toInt(),
+            bridgesIntact = world.bridges.count { !it.destroyed },
+            bridgesTotal = world.bridges.size,
+            corridorsCount = safeZones.corridors.size,
+            waitPointsCount = safeZones.waitPoints.size,
+            outOfAmmoCount = outOfAmmo,
+            gatesTotalCount = safeZones.gates.count { it.hp > 0f },
+            elapsedSeconds = elapsedSeconds.toInt(),
             speedMultiplier = speedMultiplier,
-            forceCooldowns = forceCooldowns.toMap(),
-            troopCooldowns = troopCooldowns.toMap(),
-            fps = fpsEstimate,
-            effectiveTier = profile.tier,
+            battleCooldowns = battleCooldowns.toMap(),
+            battleUsesRemaining = battleUsesRemaining.toMap(),
+            unitKills = unitStats,
+            fps = latestFps,
+            effectiveTier = qualityTier,
             statusNotice = statusNotice,
-            selectedInfo = sel,
-            outcome = lastOutcome,
-            previewCollateralCount = previewCollateral,
-            draftPointsCount = draftPoints.size,
-            draftBuildingsCount = draftBuildings,
+            selectedInfo = buildSelectedInfo(),
+            outcome = missionOutcome,
+            previewCollateralCount = previewCollateralCount,
+            draftPointsCount = draftVertices.size,
+            draftBuildingsCount = draftEnclosed,
             draftZoneCost = draftCost,
+            draftCoveragePercent = draftCov,
             draftZoneValid = draftValid
         )
     }
 
-    private fun countOutOfAmmoUnits(): Int {
-        var c = structures.count { it.maxAmmo > 0f && it.ammo < 1f }
-        c += rooftopUnits.count { it.ammo < 1f }
-        c += vehiclesAir.vehicles.count { it.maxAmmo > 0f && it.ammo < 1f }
-        for (i in 0 until pool.highWaterMark) {
-            val st = pool.state[i]
-            if ((st == EntityPool.STATE_SOLDIER || st == EntityPool.STATE_POLICE) && pool.ammo[i] < 1f) c++
-        }
-        return c
-    }
-
     private fun buildSelectedInfo(): SelectedEntityInfo? {
-        selectedBuildingId?.let { bid ->
-            val b = buildingRoles.findById(bid) ?: return null
+        if (selectedBuildingId != -1) {
+            val b = buildingRoles.findById(selectedBuildingId) ?: return null
+            val card = b.assignedCard
             return SelectedEntityInfo(
                 isBuilding = true,
                 id = b.id,
-                title = when {
-                    b.isDestroyed -> "Edificio destruido"
-                    b.role == BuildingRole.NONE -> "Edificio real"
-                    else -> b.role.label
-                },
-                subtitle = when {
-                    b.isDestroyed -> "Escombros · paso libre abierto"
-                    b.doorBreached -> "¡PUERTA VULNERADA! Zombis entrando"
-                    b.role == BuildingRole.SHELTER -> "Refugiados: ${b.shelteredCivilians}/${b.shelterCapacity}"
-                    b.isCaptured -> b.role.description
-                    else -> "Encierra en zona segura para activar"
+                title = card?.title ?: "Edificio (${b.heightLevel} pisos)",
+                subtitle = if (card != null) {
+                    val ammoTxt = if (b.maxAmmo > 0f) " · Mun ${b.ammo.toInt()}/${b.maxAmmo.toInt()}" else ""
+                    val noResup = if (!b.canResupply) " · SIN RECARGA" else ""
+                    "NV${b.upgradeLevel} · ${b.kills} bajas$ammoTxt$noResup"
+                } else {
+                    "Altura ${b.heightLevel} · Toca carta de edificio para asignar ($${b.garrisonCost()} Guarn.)"
                 },
                 hpRatio = (b.hp / b.maxHp).coerceIn(0f, 1f),
+                ammoRatio = if (b.maxAmmo > 0f) (b.ammo / b.maxAmmo).coerceIn(0f, 1f) else 1f,
+                kills = b.kills,
+                sellRefund = if (card != null) (b.investedCost * 0.75f).roundToInt() else 0,
                 buildingCaptured = b.isCaptured,
                 buildingDestroyed = b.isDestroyed,
-                buildingRole = b.role,
-                shelteredCivilians = b.shelteredCivilians,
+                assignedCard = card,
+                upgradeLevel = b.upgradeLevel,
+                nextUpgradeCost = b.nextUpgradeCost(),
+                nextUpgradeLabel = b.nextUpgradeDescription(),
+                heightLevel = b.heightLevel,
                 doorBreached = b.doorBreached,
-                doorHpRatio = (b.doorHp / b.doorMaxHp).coerceIn(0f, 1f)
+                doorHpRatio = (b.doorHp / b.doorMaxHp).coerceIn(0f, 1f),
+                canResupply = b.canResupply
             )
         }
-        selectedVehicleId?.let { vid ->
-            val v = vehiclesAir.vehicles.firstOrNull { it.id == vid } ?: return null
+        if (selectedVehicleId != -1) {
+            val v = vehicles.vehicles.firstOrNull { it.id == selectedVehicleId } ?: return null
             val title = when (v.kind) {
-                VehicleKind.EVAC_BUS -> "Autobús de Evacuación"
-                VehicleKind.TANK -> "Tanque / Blindado"
+                VehicleKind.SAFETY_BUS -> "Autobús Seguro"
+                VehicleKind.TANK -> "Tanque Móvil"
                 VehicleKind.BATTLESHIP -> "Acorazado Naval"
-            }
-            val sub = when {
-                v.kind == VehicleKind.EVAC_BUS -> "Pasajeros: ${v.passengers}/${v.maxPassengers}"
-                v.resupplying -> "Sin munición · yendo a Suministros"
-                else -> "Munición ${v.ammo.toInt()}/${v.maxAmmo.toInt()} · toca mapa para mover"
+                VehicleKind.APC -> "Blindado APC"
             }
             return SelectedEntityInfo(
-                isVehicle = true, id = v.id, title = title, subtitle = sub,
+                isVehicle = true,
+                id = v.id,
+                title = title,
+                subtitle = if (v.kind == VehicleKind.SAFETY_BUS) "Pasajeros: ${v.passengers}/${v.maxPassengers}" else "${v.kills} bajas · Mun ${v.ammo.toInt()}/${v.maxAmmo.toInt()}",
                 hpRatio = (v.hp / v.maxHp).coerceIn(0f, 1f),
                 ammoRatio = if (v.maxAmmo > 0f) (v.ammo / v.maxAmmo).coerceIn(0f, 1f) else 1f,
                 kills = v.kills
             )
         }
-        val sid = selectedStructureId ?: return null
-        val s = structures.firstOrNull { it.id == sid } ?: return null
-        val refund = if (phase == BattlePhase.PLANNING) s.type.cost else (s.type.cost * 0.6f).toInt()
-        val ammoSub = if (s.maxAmmo > 0f) "Munición ${s.ammo.toInt()}/${s.maxAmmo.toInt()} · ${s.type.description}" else s.type.description
-        return SelectedEntityInfo(
-            id = s.id, title = s.type.label, subtitle = ammoSub,
-            hpRatio = (s.hp / s.maxHp).coerceIn(0f, 1f),
-            ammoRatio = if (s.maxAmmo > 0f) (s.ammo / s.maxAmmo).coerceIn(0f, 1f) else 1f,
-            kills = s.kills, sellRefund = refund
-        )
+        if (selectedStreetUnitId != -1) {
+            val u = hazards.streetUnits.firstOrNull { it.id == selectedStreetUnitId } ?: return null
+            return SelectedEntityInfo(
+                id = u.id,
+                title = u.card.title,
+                subtitle = "${u.kills} bajas",
+                hpRatio = (u.hp / u.maxHp).coerceIn(0f, 1f),
+                ammoRatio = if (u.maxAmmo > 0f) (u.ammo / u.maxAmmo).coerceIn(0f, 1f) else 1f,
+                kills = u.kills,
+                sellRefund = (u.investedCost * 0.75f).roundToInt()
+            )
+        }
+        return null
+    }
+
+    internal fun forceClearWaveForTest() {
+        horde.clearPendingForWaveCheck()
+        for (i in 0 until pool.highWaterMark) {
+            if (EntityPool.isZombie(pool.state[i])) pool.despawn(i)
+        }
+        checkWaveAndMatchOutcome()
     }
 }

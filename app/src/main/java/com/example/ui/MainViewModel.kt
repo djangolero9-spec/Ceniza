@@ -9,6 +9,7 @@ import com.example.data.model.DifficultyLevel
 import com.example.data.model.EffectiveQualityTier
 import com.example.data.model.GameMode
 import com.example.data.model.GameSettings
+import com.example.data.model.LoadoutConfig
 import com.example.data.model.MissionOutcome
 import com.example.data.model.OsmSearchResult
 import com.example.data.model.QualityMode
@@ -29,7 +30,12 @@ sealed interface AppScreen {
     data object History : AppScreen
     data object Settings : AppScreen
     data class Briefing(val sector: SectorData) : AppScreen
-    data class Battle(val sector: SectorData, val mode: GameMode, val difficulty: DifficultyLevel) : AppScreen
+    data class Battle(
+        val sector: SectorData,
+        val mode: GameMode,
+        val difficulty: DifficultyLevel,
+        val loadout: LoadoutConfig = LoadoutConfig()
+    ) : AppScreen
 }
 
 data class OsmUiState(
@@ -54,6 +60,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
     val settings: StateFlow<GameSettings> = repository.settings
+    val loadout: StateFlow<LoadoutConfig> = repository.loadout
     val bundledSectors: List<SectorData> = repository.bundledSectors
 
     val cachedSectors: StateFlow<List<SectorData>> = repository.cachedSectors
@@ -159,6 +166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSound(enabled: Boolean) = repository.setSound(enabled)
     fun setSfxVolume(vol: Float) = repository.setSfxVolume(vol)
     fun setAmbientVolume(vol: Float) = repository.setAmbientVolume(vol)
+    fun updateLoadout(config: LoadoutConfig) = repository.updateLoadout(config)
 
     fun updateOsmQuery(q: String) {
         _osmState.value = _osmState.value.copy(query = q, errorMessage = null)

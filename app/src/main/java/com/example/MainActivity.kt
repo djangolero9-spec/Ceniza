@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
                 val vm: MainViewModel = viewModel()
                 val screen by vm.currentScreen.collectAsStateWithLifecycle()
                 val settings by vm.settings.collectAsStateWithLifecycle()
+                val loadout by vm.loadout.collectAsStateWithLifecycle()
                 val cachedSectors by vm.cachedSectors.collectAsStateWithLifecycle()
                 val history by vm.matchHistory.collectAsStateWithLifecycle()
                 val osmState by vm.osmState.collectAsStateWithLifecycle()
@@ -104,12 +105,16 @@ class MainActivity : ComponentActivity() {
                         sector = current.sector,
                         bestScore = bestScore,
                         settings = settings,
+                        loadout = loadout,
                         effectiveTier = effectiveTier,
                         isRefreshingOsm = loadingCityId == current.sector.id,
                         noticeMessage = cityLoadNotice,
                         onRefreshOsm = { vm.refreshCityFromOsm(current.sector) },
+                        onUpdateLoadout = { vm.updateLoadout(it) },
                         onQualityModeChange = { vm.setQualityMode(it) },
-                        onDeploy = { mode, diff -> vm.navigateTo(AppScreen.Battle(current.sector, mode, diff)) },
+                        onDeploy = { mode, diff, chosenLoadout ->
+                            vm.navigateTo(AppScreen.Battle(current.sector, mode, diff, chosenLoadout))
+                        },
                         onBack = { vm.navigateBack() }
                     )
 
@@ -117,6 +122,7 @@ class MainActivity : ComponentActivity() {
                         sector = current.sector,
                         mode = current.mode,
                         difficulty = current.difficulty,
+                        loadout = current.loadout,
                         initialTier = effectiveTier,
                         settings = settings,
                         onSaveOutcome = { vm.saveMatchOutcome(it) },

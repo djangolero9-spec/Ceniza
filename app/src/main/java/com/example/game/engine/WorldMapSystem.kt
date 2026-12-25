@@ -8,9 +8,11 @@ import android.graphics.Path
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.data.model.BuildingPolygon
+import com.example.data.model.MapRenderStyle
 import com.example.data.model.QualityProfile
 import com.example.data.model.SectorData
 import com.example.data.model.Vec2
+import com.example.data.model.ViewMode
 import com.example.data.model.WaterBody
 import kotlin.math.abs
 import kotlin.math.cos
@@ -20,24 +22,37 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
+class BridgeNode(
+    val id: Int,
+    val x: Float,
+    val y: Float,
+    val radius: Float = 82f,
+    var hp: Float = 750f,
+    var maxHp: Float = 750f,
+    var destroyed: Boolean = false
+)
+
 /**
- * Mapa táctico 3600×3600 v4.0 con:
- * - Doble Flow Field Dijkstra real (72×72):
- *   1) Terrestre: evita agua (salvo puentes) y prioriza calles anchas; civiles, autobús, tanques y zombis verdes/naranjas/brutos.
- *   2) Anfibio: cruza ríos/lagos directamente; zombis morados.
- * - Destrucción real de edificios: al colapsar un edificio, limpia su máscara de colisión y abre atajos al instante.
+ * Mapa táctico 4800×4800m v7.0:
+ * - Doble Flow Field Dijkstra real (84×84):
+ *   1) Terrestre: evita agua (salvo puentes intactos) y prioriza calles anchas.
+ *   2) Anfibio: cruza ríos directamente incluso si los puentes colapsan.
+ * - Puentes destructibles reales en intersecciones calle-río.
+ * - Paleta cálida arena/ocre con sombra dura unificada en BAJO, MEDIO y ALTO.
  */
 class WorldMapSystem(val sector: SectorData) {
     val worldSize: Float = sector.worldSize
-    private val gridDim = 180
-    private val cellSize = worldSize / gridDim // 20 m por celda
+    private val gridDim = 240
+    private val cellSize = worldSize / gridDim // 20m/celda
 
     private val buildingMask = BooleanArray(gridDim * gridDim)
     private val waterMask = BooleanArray(gridDim * gridDim)
     private val roadMask = BooleanArray(gridDim * gridDim)
+    private val originalRoadMask = BooleanArray(gridDim * gridDim)
 
-    // Doble Flow Field 72×72 con Dijkstra usando min-heap propio (cero garbage en hot-path)
-    val flowDim = 72
+    val bridges = ArrayList<BridgeNode>(16)
+
+    val flowDim = 84
     private val flowCell = worldSize / flowDim
     private val totalFlow = flowDim * flowDim
 
@@ -53,8 +68,8 @@ class WorldMapSystem(val sector: SectorData) {
     private val amphDirX = FloatArray(totalFlow)
     private val amphDirY = FloatArray(totalFlow)
 
-    private val heapNode = IntArray(totalFlow * 2)
-    private val heapDist = IntArray(totalFlow * 2)
+    private val heapNode = IntArray(totalFlow * 3)
+    private val heapDist = IntArray(totalFlow * 3)
     private var heapSize = 0
 
     var terrainDirty: Boolean = false
@@ -62,11 +77,87 @@ class WorldMapSystem(val sector: SectorData) {
     init {
         for (w in sector.waterBodies) rasterizeWater(w)
         for (r in sector.roads) rasterizeRoad(r.points, r.width * 0.72f)
+        roadMask.copyInto(originalRoadMask)
         for (b in sector.buildings) rasterizeBuilding(b, value = true)
+        detectBridges()
         buildFlowTerrainFlags()
     }
 
     private fun idx(gx: Int, gy: Int): Int = gy * gridDim + gx
+
+    private fun detectBridges() {
+        bridges.clear()
+        var nextId = 1
+        for (gy in 2 until gridDim - 2 step 2) {
+            for (gx in 2 until gridDim - 2 step 2) {
+                val k = idx(gx, gy)
+                if (waterMask[k] && roadMask[k]) {
+                    val wx = (gx + 0.5f) * cellSize
+                    val wy = (gy + 0.5f) * cellSize
+                    if (bridges.none { hypot(it.x - wx, it.y - wy) < 210f }) {
+                        bridges.add(BridgeNode(id = nextId++, x = wx, y = wy, radius = 88f))
+                    }
+                }
+            }
+        }
+    }
+
+    fun resetBridges(hpScale: Float = 1f, startRatio: Float = 1f) {
+        originalRoadMask.copyInto(roadMask)
+        buildingMask.fill(false)
+        for (b in sector.buildings) rasterizeBuilding(b, value = true)
+        val clampedRatio = startRatio.coerceIn(0.1f, 1f)
+        for (br in bridges) {
+            br.maxHp = 760f * hpScale
+            br.hp = br.maxHp * clampedRatio
+            br.destroyed = false
+        }
+        terrainDirty = true
+        buildFlowTerrainFlags()
+    }
+
+    fun damageBridgesInRadius(cx: Float, cy: Float, radius: Float, dmg: Float): List<BridgeNode> {
+        val collapsed = ArrayList<BridgeNode>()
+        val effRadius = radius + 44f
+        for (br in bridges) {
+            if (br.destroyed) continue
+            val d = hypot(br.x - cx, br.y - cy)
+            if (d <= effRadius) {
+                val falloff = (1f - d / (effRadius * 1.15f)).coerceIn(0.35f, 1f)
+                br.hp = max(0f, br.hp - dmg * falloff)
+                if (br.hp <= 0f) {
+                    destroyBridge(br)
+                    collapsed.add(br)
+                }
+            }
+        }
+        return collapsed
+    }
+
+    fun destroyBridge(bridge: BridgeNode) {
+        bridge.destroyed = true
+        bridge.hp = 0f
+        val rCells = (bridge.radius / cellSize).toInt().coerceAtLeast(2)
+        val cgx = floor(bridge.x / cellSize).toInt()
+        val cgy = floor(bridge.y / cellSize).toInt()
+        val r2 = bridge.radius * bridge.radius
+        for (gy in (cgy - rCells).coerceIn(0, gridDim - 1)..(cgy + rCells).coerceIn(0, gridDim - 1)) {
+            val py = (gy + 0.5f) * cellSize
+            for (gx in (cgx - rCells).coerceIn(0, gridDim - 1)..(cgx + rCells).coerceIn(0, gridDim - 1)) {
+                val px = (gx + 0.5f) * cellSize
+                val dx = px - bridge.x; val dy = py - bridge.y
+                val k = idx(gx, gy)
+                if (dx * dx + dy * dy <= r2 && waterMask[k]) {
+                    roadMask[k] = false
+                }
+            }
+        }
+        terrainDirty = true
+    }
+
+    fun findBridgeAt(x: Float, y: Float): BridgeNode? =
+        bridges.minByOrNull { hypot(it.x - x, it.y - y) }
+            ?.takeIf { hypot(it.x - x, it.y - y) <= it.radius + 24f }
 
     private fun buildFlowTerrainFlags() {
         for (fy in 0 until flowDim) {
@@ -87,7 +178,6 @@ class WorldMapSystem(val sector: SectorData) {
                     }
                 }
                 val fi = fy * flowDim + fx
-                // Umbral tolerante para que callejones urbanos densos nunca se sellen
                 landBlocked[fi] = landOk == 0
                 amphBlocked[fi] = amphOk == 0
                 flowRoad[fi] = roadHits > 0
@@ -163,7 +253,6 @@ class WorldMapSystem(val sector: SectorData) {
         for (t in targets) {
             var tx = floor(t.x / flowCell).toInt().coerceIn(0, flowDim - 1)
             var ty = floor(t.y / flowCell).toInt().coerceIn(0, flowDim - 1)
-            // Si la meta cae justo dentro de un edificio, sembrar la celda libre adyacente
             if (blocked[ty * flowDim + tx]) {
                 val adj = findNearestOpenFlowCell(tx, ty, blocked)
                 tx = adj.first; ty = adj.second
@@ -200,7 +289,6 @@ class WorldMapSystem(val sector: SectorData) {
             }
         }
 
-        // Vector suavizado apuntando hacia el vecino de menor distancia
         for (fy in 0 until flowDim) {
             for (fx in 0 until flowDim) {
                 val fi = fy * flowDim + fx
@@ -220,7 +308,6 @@ class WorldMapSystem(val sector: SectorData) {
                     }
                 }
                 if (vx == 0f && vy == 0f && myD == Int.MAX_VALUE) {
-                    // Respaldo de dirección directa hacia la primera meta si una celda quedó aislada
                     val t = targets.first()
                     vx = t.x - (fx + 0.5f) * flowCell
                     vy = t.y - (fy + 0.5f) * flowCell
@@ -264,9 +351,6 @@ class WorldMapSystem(val sector: SectorData) {
         val dy = amphDirY[fi]
         return if (dx == 0f && dy == 0f) null else Vec2(dx, dy)
     }
-
-    // Alias de compatibilidad
-    fun sampleFlowDir(x: Float, y: Float): Vec2? = sampleLandFlowDir(x, y)
 
     fun isRoad(x: Float, y: Float): Boolean {
         val gx = floor(x / cellSize).toInt()
@@ -313,7 +397,6 @@ class WorldMapSystem(val sector: SectorData) {
         return true
     }
 
-    /** Los zombis morados anfibios pueden nadar ríos/agua, solo evitan edificios intactos. */
     fun isWalkableAmphibious(x: Float, y: Float): Boolean {
         if (x < 24f || y < 24f || x > worldSize - 24f || y > worldSize - 24f) return false
         val gx = floor(x / cellSize).toInt()
@@ -321,11 +404,6 @@ class WorldMapSystem(val sector: SectorData) {
         if (gx !in 0 until gridDim || gy !in 0 until gridDim) return false
         return !buildingMask[idx(gx, gy)]
     }
-
-    fun canPlaceRooftop(x: Float, y: Float): Boolean =
-        x in 40f..(worldSize - 40f) && y in 40f..(worldSize - 40f) && isBuilding(x, y)
-
-    fun canPlaceGround(x: Float, y: Float): Boolean = isWalkable(x, y)
 
     fun findNearestWalkable(startX: Float, startY: Float): Vec2 {
         val sx = startX.coerceIn(40f, worldSize - 40f)
@@ -439,21 +517,21 @@ class WorldMapSystem(val sector: SectorData) {
         }
     }
 
-    fun renderTerrainBitmap(profile: QualityProfile): ImageBitmap {
+    fun renderTerrainBitmap(profile: QualityProfile, viewMode: ViewMode = ViewMode.CLASSES): ImageBitmap {
         val size = profile.mapBitmapSize
         val scale = size / worldSize
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        canvas.drawColor(0xFF070B0E.toInt())
+        canvas.drawColor(MapRenderStyle.GROUND_HEX.toInt())
 
-        val waterFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0B293F.toInt(); style = Paint.Style.FILL }
+        val waterFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = MapRenderStyle.WATER_FILL_HEX.toInt(); style = Paint.Style.FILL }
         val waterStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF0B293F.toInt(); style = Paint.Style.STROKE
+            color = MapRenderStyle.WATER_FILL_HEX.toInt(); style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
         val shorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x6646B7FF; style = Paint.Style.STROKE
-            strokeWidth = (2.8f * scale).coerceAtLeast(1.2f)
+            color = MapRenderStyle.WATER_SHORE_HEX.toInt(); style = Paint.Style.STROKE
+            strokeWidth = (3.0f * scale).coerceAtLeast(1.4f)
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
         val path = Path()
@@ -468,70 +546,68 @@ class WorldMapSystem(val sector: SectorData) {
                 canvas.drawPath(path, shorePaint)
             } else {
                 waterStroke.strokeWidth = w.width * scale
-                shorePaint.strokeWidth = (w.width + 8f) * scale
+                shorePaint.strokeWidth = (w.width + 10f) * scale
                 canvas.drawPath(path, shorePaint)
                 canvas.drawPath(path, waterStroke)
             }
         }
 
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1538E08E; strokeWidth = 1f; style = Paint.Style.STROKE }
-        var g = 300f * scale
-        while (g < size) {
-            canvas.drawLine(g, 0f, g, size.toFloat(), gridPaint)
-            canvas.drawLine(0f, g, size.toFloat(), g, gridPaint)
-            g += 300f * scale
-        }
-
         val casingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF0D151C.toInt(); style = Paint.Style.STROKE
+            color = MapRenderStyle.ROAD_CASING_HEX.toInt(); style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
         val minorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF1D2C3A.toInt(); style = Paint.Style.STROKE
+            color = MapRenderStyle.ROAD_MINOR_HEX.toInt(); style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
         val majorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF2F475C.toInt(); style = Paint.Style.STROKE
+            color = MapRenderStyle.ROAD_MAJOR_HEX.toInt(); style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
         val centerDash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x4446B7FF; style = Paint.Style.STROKE
-            strokeWidth = (1.3f * scale).coerceAtLeast(1f)
-            pathEffect = DashPathEffect(floatArrayOf(22f * scale, 18f * scale), 0f)
+            color = 0x389CA9CC; style = Paint.Style.STROKE
+            strokeWidth = (1.4f * scale).coerceAtLeast(1f)
+            pathEffect = DashPathEffect(floatArrayOf(24f * scale, 20f * scale), 0f)
         }
         for (r in sector.roads) {
             if (r.points.size < 2) continue
             path.reset()
             path.moveTo(r.points[0].x * scale, r.points[0].y * scale)
             for (i in 1 until r.points.size) path.lineTo(r.points[i].x * scale, r.points[i].y * scale)
-            if (profile.drawBuildingShadows) {
-                casingPaint.strokeWidth = (r.width + 8f) * scale
-                canvas.drawPath(path, casingPaint)
-            }
+            casingPaint.strokeWidth = (r.width + 7f) * scale
+            canvas.drawPath(path, casingPaint)
             val p = if (r.isMajor) majorPaint else minorPaint
             p.strokeWidth = r.width * scale
             canvas.drawPath(path, p)
             if (r.isMajor && profile.drawBuildingDetails) canvas.drawPath(path, centerDash)
         }
 
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000; style = Paint.Style.FILL }
-        val roofFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = (if (profile.drawBuildingDetails) 0xFF1B2C3B else 0xFF14202C).toInt()
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = MapRenderStyle.SHADOW_HEX.toInt()
             style = Paint.Style.FILL
         }
+        val roofFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val roofStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF345068.toInt(); style = Paint.Style.STROKE
+            color = MapRenderStyle.BLOCK_STROKE_HEX.toInt()
+            style = Paint.Style.STROKE
             strokeWidth = (1.3f * scale).coerceAtLeast(0.9f)
         }
-        val sOff = 9f * scale
         for (b in sector.buildings) {
             if (b.points.size < 3) continue
-            if (profile.drawBuildingShadows) {
-                path.reset()
-                path.moveTo(b.points[0].x * scale + sOff, b.points[0].y * scale + sOff)
-                for (i in 1 until b.points.size) path.lineTo(b.points[i].x * scale + sOff, b.points[i].y * scale + sOff)
-                path.close()
-                canvas.drawPath(path, shadowPaint)
+            val sOff = (7f + b.heightLevel * 3.5f) * scale
+            path.reset()
+            path.moveTo(b.points[0].x * scale + sOff, b.points[0].y * scale + sOff)
+            for (i in 1 until b.points.size) path.lineTo(b.points[i].x * scale + sOff, b.points[i].y * scale + sOff)
+            path.close()
+            canvas.drawPath(path, shadowPaint)
+
+            roofFill.color = when {
+                viewMode == ViewMode.HEIGHT && b.heightLevel >= 3 -> 0xFFEBC35F.toInt()
+                viewMode == ViewMode.HEIGHT && b.heightLevel == 2 -> 0xFFC59B5F.toInt()
+                viewMode == ViewMode.HEIGHT -> 0xFF7D705C.toInt()
+                b.heightLevel >= 3 -> MapRenderStyle.BLOCK_TALL_HEX.toInt()
+                b.heightLevel == 2 -> MapRenderStyle.BLOCK_MID_HEX.toInt()
+                else -> MapRenderStyle.BLOCK_LOW_HEX.toInt()
             }
             path.reset()
             path.moveTo(b.points[0].x * scale, b.points[0].y * scale)
@@ -541,7 +617,9 @@ class WorldMapSystem(val sector: SectorData) {
             canvas.drawPath(path, roofStroke)
         }
 
-        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x6638E08E; style = Paint.Style.STROKE; strokeWidth = 4f * scale }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x5546B7FF; style = Paint.Style.STROKE; strokeWidth = 4f * scale
+        }
         canvas.drawRect(2f, 2f, size - 2f, size - 2f, border)
         return bmp.asImageBitmap()
     }

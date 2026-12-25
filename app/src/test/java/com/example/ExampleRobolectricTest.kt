@@ -47,7 +47,7 @@ class ExampleRobolectricTest {
         val entity = SectorCodec.toEntity(original)
         val decoded = SectorCodec.decodeToSector(entity)
 
-        assertEquals(3600f, decoded.worldSize, 0.01f)
+        assertEquals(4800f, decoded.worldSize, 0.01f)
         assertEquals(original.realPopulation, decoded.realPopulation)
         assertEquals(original.simulatedHordeTotal, decoded.simulatedHordeTotal)
         assertEquals(original.waterBodies.size, decoded.waterBodies.size)
