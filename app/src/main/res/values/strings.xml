@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Brote Cero</string>
+    <string name="tagline">CENTRO DE MANDO TÁCTICO</string>
+    <string name="osm_attribution">© OpenStreetMap contributors (ODbL)</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Brote Cero",
+  "description": "Juego táctico móvil de contención zombi inspirado en Zombies Aren't Real con mapas reales de OpenStreetMap, modo offline y escalado de rendimiento Bajo/Medio/Alto.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
